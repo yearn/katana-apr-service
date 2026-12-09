@@ -2,15 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { resolveKongApiUrl } from './kong'
 
 describe('resolveKongApiUrl', () => {
-  it.each([
-    undefined,
-    '',
-    '  ',
-    'https://kong.yearn.fi/api/rest',
-    ' https://kong.yearn.fi/api/rest/// ',
-    'https://kong.yearn.farm/api/rest/',
-  ])('uses the Worker-compatible endpoint for %s', (value) => {
-    expect(resolveKongApiUrl(value)).toBe('https://kong.yearn.farm/api/rest')
+  it.each([undefined, '', '  '])('uses kong.yearn.fi for %s', (value) => {
+    expect(resolveKongApiUrl(value)).toBe('https://kong.yearn.fi/api/rest')
+  })
+
+  it('trims whitespace and trailing slashes', () => {
+    expect(resolveKongApiUrl(' https://kong.yearn.fi/api/rest/// ')).toBe('https://kong.yearn.fi/api/rest')
   })
 
   it.each([
