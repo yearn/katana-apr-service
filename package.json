@@ -6,7 +6,7 @@
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
-    "build:cloudflare": "opennextjs-cloudflare build",
+    "build:cloudflare": "opennextjs-cloudflare build && opennextjs-cloudflare populateCache local",
     "lint": "next lint",
     "test": "bunx vitest -c vitest.config.ts",
     "test:run": "bunx vitest run -c vitest.config.ts",
