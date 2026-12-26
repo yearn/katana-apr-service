@@ -47,11 +47,10 @@ Base URL (default):
 
 - `https://kong.yearn.fi/api/rest`
 
-The legacy `https://kong.yearn.fi/api/rest` configuration is normalized to
-`.farm`, including when supplied through `KONG_BASE_URI`. This avoids the
-self-redirect loop observed on Worker-origin Kong requests. Custom API bases
-are preserved. Fetch failures propagate to the route error handler instead of
-being reported as an empty vault list.
+Custom API bases supplied through `KONG_BASE_URI` are preserved (whitespace
+and trailing slashes are trimmed); otherwise the default
+`https://kong.yearn.fi/api/rest` is used. Fetch failures propagate to the route
+error handler instead of being reported as an empty vault list.
 
 Endpoints used by this repo:
 
