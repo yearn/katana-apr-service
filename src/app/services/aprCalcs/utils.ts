@@ -3,6 +3,7 @@ import type {
   Campaign,
   Opportunity,
   RewardCalculatorResult,
+  TokenBreakdown,
   YearnRewardCalculatorResult,
 } from './types'
 import { logVaultAprDebug } from './debugLogger'
@@ -94,17 +95,6 @@ const findBestOpportunityByAddress = (
   )
 }
 
-const findBestStrategyOpportunity = (
-  opportunities: Opportunity[],
-  strategyAddress: string,
-  poolAddress: string
-): Opportunity | undefined => {
-  return (
-    findBestOpportunityByAddress(opportunities, strategyAddress) ||
-    findBestOpportunityByAddress(opportunities, poolAddress)
-  )
-}
-
 const createZeroStrategyResult = (
   strategyAddress: string,
   poolAddress: string,
@@ -135,88 +125,137 @@ export const dropZeroResults = (
 ): RewardCalculatorResult[] =>
   results.filter((result) => result.breakdown.apr > 0)
 
+const getCampaignApr = (opportunity: Opportunity, id: string): number | null => {
+  const breakdowns = opportunity.aprRecord?.breakdowns
+  if (!Array.isArray(breakdowns)) return null
+
+  let apr: number | null = null
+  for (const entry of breakdowns) {
+    if (
+      typeof entry?.identifier !== 'string' ||
+      entry.identifier.toLowerCase() !== id
+    ) {
+      continue
+    }
+    const value = entry.value
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      return null
+    }
+    if (apr !== null && apr !== value) return null
+    apr = value
+  }
+  return apr
+}
+
 /**
- * A missing campaign earns zero. A campaign with incomplete data returns
- * null so the caller can retain Kong's last result for this strategy.
+ * Collect all active rewards for the preferred identifier. An empty list
+ * permits a pool fallback. Incomplete campaign data keeps the rate unknown.
  */
+const getStrategyRewardsByAddress = (
+  opportunities: Opportunity[],
+  address: string,
+  targetTokens: string[],
+  now: number,
+): TokenBreakdown[] | null => {
+  const match = findBestOpportunityByAddress(opportunities, address)
+  if (!match) return []
+
+  // Keep exact and suffixed identifiers separate, even when both match
+  // the same address.
+  const rewards = new Map<string, TokenBreakdown>()
+  for (const opportunity of opportunities) {
+    if (!identifierEqualsAddress(opportunity.identifier, match.identifier)) continue
+    if (!Array.isArray(opportunity.campaigns)) return null
+
+    for (const campaign of opportunity.campaigns) {
+      const { startTimestamp, endTimestamp, campaignId, rewardToken } = campaign
+      if (startTimestamp !== undefined && !Number.isFinite(startTimestamp)) {
+        return null
+      }
+      if (endTimestamp !== undefined && !Number.isFinite(endTimestamp)) return null
+      if (startTimestamp !== undefined && startTimestamp > now) continue
+      if (endTimestamp !== undefined && endTimestamp <= now) continue
+      if (!rewardToken?.address || !isAddress(rewardToken.address)) return null
+      const isTarget = targetTokens.some((token) =>
+        safeIsAddressEqual(rewardToken.address, token),
+      )
+      if (!isTarget) continue
+
+      if (typeof campaignId !== 'string' || !campaignId) return null
+      const id = campaignId.toLowerCase()
+      const apr = getCampaignApr(opportunity, id)
+      if (apr === null) return null
+
+      // Merkl queries can overlap. Count a campaign once and never resolve
+      // conflicting records by response order.
+      const previous = rewards.get(id)
+      if (previous) {
+        if (
+          previous.apr !== apr ||
+          !safeIsAddressEqual(previous.token.address, rewardToken.address)
+        ) {
+          return null
+        }
+        continue
+      }
+
+      rewards.set(id, {
+        apr,
+        token: {
+          address: rewardToken.address,
+          symbol: rewardToken.symbol,
+          decimals: rewardToken.decimals,
+        },
+        weight: 0,
+      })
+    }
+  }
+
+  // The order also determines which reward token the strategy exposes.
+  return [...rewards.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, reward]) => reward)
+}
+
 export const calculateStrategyAPR = (
   strategyAddress: string,
   poolAddress: string,
   opportunities: Opportunity[],
   poolType: string,
-  targetRewardTokenAddress: string | string[]
+  targetRewardTokenAddress: string | string[],
 ): RewardCalculatorResult[] | null => {
-  const opportunity = findBestStrategyOpportunity(
-    opportunities,
-    strategyAddress,
-    poolAddress
-  )
-  const targetRewardTokenAddresses = Array.isArray(targetRewardTokenAddress)
+  const targetTokens = Array.isArray(targetRewardTokenAddress)
     ? targetRewardTokenAddress
     : [targetRewardTokenAddress]
-
-  if (opportunity && !Array.isArray(opportunity.campaigns)) return null
-  if (!opportunity?.campaigns?.length) {
-    console.log(
-      `🔍 No ${poolType} opportunity found for strategy ${shortenAddress(
-        strategyAddress
-      )}`
-    )
-    return createZeroStrategyResult(strategyAddress, poolAddress, poolType)
-  }
-
-  // A live opportunity can also contain next month's campaigns.
   const now = Math.floor(Date.now() / 1000)
-  const breakdowns = opportunity.aprRecord?.breakdowns
-  const strategyAprValues: Array<{ apr: number; campaign: Campaign }> = []
-  for (const campaign of opportunity.campaigns) {
-    const { startTimestamp, endTimestamp, campaignId, rewardToken } = campaign
-    if (startTimestamp !== undefined && !Number.isFinite(startTimestamp)) return null
-    if (endTimestamp !== undefined && !Number.isFinite(endTimestamp)) return null
-    if (startTimestamp !== undefined && startTimestamp > now) continue
-    if (endTimestamp !== undefined && endTimestamp <= now) continue
-    if (!rewardToken?.address || !isAddress(rewardToken.address)) return null
-    const isTarget = targetRewardTokenAddresses.some((address) =>
-      safeIsAddressEqual(rewardToken.address, address)
+
+  // A live direct campaign takes precedence even when its APR is zero.
+  for (const address of [strategyAddress, poolAddress]) {
+    if (!address) continue
+    const rewards = getStrategyRewardsByAddress(
+      opportunities,
+      address,
+      targetTokens,
+      now,
     )
-    if (!isTarget) continue
+    if (rewards === null) return null
+    if (rewards.length === 0) continue
 
-    if (typeof campaignId !== 'string' || !campaignId || !Array.isArray(breakdowns)) {
-      return null
-    }
-    const apr = breakdowns.find(
-      (entry) =>
-        typeof entry?.identifier === 'string' &&
-        entry.identifier.toLowerCase() === campaignId.toLowerCase()
-    )?.value
-    if (typeof apr !== 'number' || !Number.isFinite(apr) || apr < 0) return null
-    strategyAprValues.push({ apr, campaign })
+    return combineTokenBreakdowns(
+      rewards.map((breakdown) => ({
+        strategyAddress,
+        poolAddress,
+        poolType,
+        breakdown,
+      })),
+      'strategyAddress',
+    )
   }
 
-  // Return all APR breakdowns for each matching campaign
-  const tokenBreakdowns: RewardCalculatorResult[] = strategyAprValues.map(
-    ({ apr, campaign }) => ({
-      strategyAddress,
-      poolAddress,
-      poolType,
-      breakdown: {
-        apr,
-        token: {
-          address: campaign.rewardToken.address,
-          symbol: campaign.rewardToken.symbol,
-          decimals: campaign.rewardToken.decimals,
-        },
-        weight: 0,
-      },
-    })
+  console.log(
+    `🔍 No active ${poolType} rewards for strategy ${shortenAddress(strategyAddress)}`,
   )
-
-  const combined = combineTokenBreakdowns(tokenBreakdowns, 'strategyAddress')
-  if (combined.length === 0) {
-    return createZeroStrategyResult(strategyAddress, poolAddress, poolType)
-  }
-
-  return combined
+  return createZeroStrategyResult(strategyAddress, poolAddress, poolType)
 }
 
 /**

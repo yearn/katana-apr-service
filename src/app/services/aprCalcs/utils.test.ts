@@ -287,14 +287,96 @@ describe('calculateYearnVaultRewardsAPR', () => {
 
 describe('calculateStrategyAPR', () => {
   const poolAddress = '0x00000000000000000000000000000000000000ee'
-  const calculate = (overrides: Partial<Opportunity>) =>
+  const calculateMatches = (...opportunities: Opportunity[]) =>
     calculateStrategyAPR(
       VAULT_ADDRESS,
       poolAddress,
-      [makeOpportunity(overrides)],
+      opportunities,
       'morpho',
       WRAPPED_KAT_ADDRESS,
     )
+  const calculate = (overrides: Partial<Opportunity>) =>
+    calculateMatches(makeOpportunity(overrides))
+
+  it('prefers a live direct zero over a positive pool and preserves an incomplete direct rate', () => {
+    const pool = makeOpportunity({ identifier: poolAddress })
+    const zero = makeOpportunity({
+      aprRecord: { breakdowns: [{ identifier: 'campaign-1', value: 0 }] },
+    })
+    expect(calculateMatches(pool, zero)).toMatchObject([{ breakdown: { apr: 0 } }])
+    expect(
+      calculateMatches(pool, makeOpportunity({ aprRecord: undefined })),
+    ).toBeNull()
+  })
+
+  it('counts each campaign once across matching results and ignores suffix variants', () => {
+    const first = makeOpportunity()
+    const repeated = makeOpportunity({
+      campaigns: [{ ...first.campaigns![0], campaignId: 'CAMPAIGN-1' }],
+    })
+    const second = makeOpportunity({
+      campaigns: [{ ...first.campaigns![0], campaignId: 'campaign-2' }],
+      aprRecord: { breakdowns: [{ identifier: 'campaign-2', value: 2.5 }] },
+    })
+    const suffix = makeOpportunity({
+      identifier: VAULT_ADDRESS + 'JUMPER',
+      aprRecord: { breakdowns: [{ identifier: 'campaign-1', value: 99 }] },
+    })
+    for (const matches of [
+      [suffix, first, repeated, second],
+      [second, repeated, first, suffix],
+    ]) {
+      expect(calculateMatches(...matches)).toMatchObject([
+        { breakdown: { apr: 15 } },
+      ])
+    }
+  })
+
+  it('keeps the rate unknown when exact matches are incomplete or disagree', () => {
+    const live = makeOpportunity()
+    const incomplete = makeOpportunity({
+      campaigns: [{ ...live.campaigns![0], campaignId: 'missing' }],
+    })
+    const conflicting = makeOpportunity({
+      aprRecord: { breakdowns: [{ identifier: 'campaign-1', value: 0 }] },
+    })
+    for (const other of [incomplete, conflicting]) {
+      expect(calculateMatches(live, other)).toBeNull()
+      expect(calculateMatches(other, live)).toBeNull()
+    }
+    expect(
+      calculate({
+        aprRecord: {
+          breakdowns: [
+            { identifier: 'campaign-1', value: 0 },
+            { identifier: 'CAMPAIGN-1', value: 12.5 },
+          ],
+        },
+      }),
+    ).toBeNull()
+  })
+
+  it('returns the same token breakdowns when two KAT aliases arrive in either order', () => {
+    const direct = makeOpportunity()
+    const alias = makeOpportunity({
+      campaigns: [
+        {
+          campaignId: 'campaign-2',
+          rewardToken: { address: poolAddress, symbol: 'wKAT', decimals: 18 },
+        },
+      ],
+      aprRecord: { breakdowns: [{ identifier: 'campaign-2', value: 1 }] },
+    })
+    const rewards = (opportunities: Opportunity[]) =>
+      calculateStrategyAPR(VAULT_ADDRESS, '', opportunities, 'morpho', [
+        WRAPPED_KAT_ADDRESS,
+        poolAddress,
+      ])
+
+    const both = rewards([direct, alias])
+    expect(both).toHaveLength(2)
+    expect(rewards([alias, direct])).toEqual(both)
+  })
 
   it.each([
     ['missing campaigns', { campaigns: undefined }],

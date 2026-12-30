@@ -205,10 +205,13 @@ The API returns `details.totalDebt` as a decimal string in base units or `null` 
 - Confirmed zero debt clears an existing KAT rate by setting `strategyRewardsAPR` to `0` and `rewardToken` to `null`. The webhook sends an explicit `katRewardsAPR` zero to Kong. If there was no stored rate, the field stays `null` and the webhook omits it. Quick APYs labels the row “Unallocated” and displays a dash in the KAT column.
 - Unknown debt preserves the stored KAT estimate, including `null` if unavailable. Neither a status label nor a rounded debt ratio proves zero debt.
 - Morpho compounders remain eligible for independent yield estimates regardless of allocation. The webhook still emits their available `netAPR` and `netAPY` values.
+- The vault forward estimate requires a known share for every strategy. If a share is unknown, `apr.forwardAPR.netAPR` stays `null` and the webhook omits the vault's `netAPR` and `netAPY`. A confirmed zero share contributes zero.
 
 `DataCacheService.aggregateVaultResults()` sets:
 
 - `strategies[].strategyRewardsAPR` for allocated Morpho and Steer strategies as raw strategy APR in decimal form
+  - Check direct campaigns first. If none currently pays KAT, check the mapped pool or Morpho vault. An active direct KAT campaign with an explicit zero takes precedence over a positive pool rate.
+  - Check all opportunities with the selected identifier. Count each campaign ID once, using its own APR breakdown. If duplicate records disagree about the rate or token, keep the stored estimate.
   - Publish zero when the required lookups succeed and no active KAT campaign remains. Ignore campaigns before their start or at or after their end. A numeric zero in a live breakdown is valid.
   - Keep Kong's last `katRewardsAPR` (or `null` if unavailable) when a live KAT campaign lacks a usable breakdown. Never sum an incomplete set of active KAT campaigns.
   - Check mappings per strategy. Morpho compounders need a vault mapping. Morpho strategies named `Lender Borrower` use direct rewards and have no vault mapping requirement. Steer strategies need a pool mapping and both Merkl requests to confirm zero.
