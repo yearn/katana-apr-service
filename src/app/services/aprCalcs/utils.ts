@@ -127,6 +127,15 @@ const createZeroStrategyResult = (
 ]
 
 /**
+ * Drops zero-APR results. Used when a lookup failed, because a zero is then
+ * unknown rather than an ended campaign.
+ */
+export const dropZeroResults = (
+  results: RewardCalculatorResult[]
+): RewardCalculatorResult[] =>
+  results.filter((result) => result.breakdown.apr > 0)
+
+/**
  * Calculates the APR breakdown for a given strategy and pool, based on available opportunities and campaigns.
  *
  * This function searches for the matching opportunity by pool address, then filters campaigns by the target reward token.

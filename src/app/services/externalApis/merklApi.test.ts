@@ -483,4 +483,23 @@ describe('MerklApiService', () => {
     consoleWarn.mockRestore()
     consoleError.mockRestore()
   })
+
+  it.each([
+    'getSushiOpportunities',
+    'getMorphoOpportunities',
+    'getErc20LogProcessorOpportunities',
+  ] as const)('%s returns null on failure and [] when empty', async (method) => {
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined)
+    const service = new MerklApiService('https://merkl-proxy.internal')
+
+    mocks.fetchGet.mockImplementationOnce(() => makeErrorResponse(502))
+    expect(await service[method]()).toBeNull()
+
+    mocks.fetchGet.mockImplementationOnce(() => makeOkResponse([]))
+    expect(await service[method]()).toEqual([])
+
+    consoleError.mockRestore()
+  })
 })

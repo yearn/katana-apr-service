@@ -5,7 +5,7 @@ import { YearnApiService } from '../externalApis/yearnApi'
 import { ContractReaderService } from '../contractReader'
 import type { APRCalculator, RewardCalculatorResult } from './types'
 import { KATANA_REWARD_TOKEN_ADDRESSES } from '../katanaRewardTokens'
-import { calculateStrategyAPR } from './utils'
+import { calculateStrategyAPR, dropZeroResults } from './utils'
 
 export class SushiAprCalculator implements APRCalculator {
   private merklApi: MerklApiService
@@ -27,8 +27,8 @@ export class SushiAprCalculator implements APRCalculator {
         this.merklApi.getErc20LogProcessorOpportunities(),
       ])
     const sushiOpportunities = [
-      ...directStrategyOpportunities,
-      ...sushiPoolOpportunities,
+      ...(directStrategyOpportunities ?? []),
+      ...(sushiPoolOpportunities ?? []),
     ]
 
     const vaultStrategyPairs = _.chain(vaults)
@@ -63,10 +63,16 @@ export class SushiAprCalculator implements APRCalculator {
           .value()
       )
 
+    // The contract reader returns an empty mapping when the RPC is down
+    const lookupFailed =
+      sushiPoolOpportunities === null ||
+      directStrategyOpportunities === null ||
+      _.isEmpty(strategyToPool)
+
     // Calculate APRs for each vault
     const resultEntries = _.chain(vaultStrategyPairs)
       .map(({ vault, strategies }) => {
-        const vaultResults = _.chain(strategies)
+        const strategyResults = _.chain(strategies)
           .flatMap((strategy) => {
             const poolAddress = strategyToPool[strategy.toLowerCase()]
             const result = calculateStrategyAPR(
@@ -80,6 +86,9 @@ export class SushiAprCalculator implements APRCalculator {
             return result || []
           })
           .value()
+        const vaultResults = lookupFailed
+          ? dropZeroResults(strategyResults)
+          : strategyResults
 
         return vaultResults.length > 0 ? [vault.address, vaultResults] : null
       })

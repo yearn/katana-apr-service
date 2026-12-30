@@ -5,7 +5,7 @@ import { YearnApiService } from '../externalApis/yearnApi'
 import { ContractReaderService } from '../contractReader'
 import type { APRCalculator, RewardCalculatorResult } from './types'
 import { KATANA_REWARD_TOKEN_ADDRESSES } from '../katanaRewardTokens'
-import { calculateStrategyAPR } from './utils'
+import { calculateStrategyAPR, dropZeroResults } from './utils'
 
 export class MorphoAprCalculator implements APRCalculator {
   private merklApi: MerklApiService
@@ -51,16 +51,20 @@ export class MorphoAprCalculator implements APRCalculator {
           .value()
       )
 
+    // The contract reader returns an empty mapping when the RPC is down
+    const lookupFailed =
+      morphoOpportunities === null || _.isEmpty(strategyToVault)
+
     // Calculate APRs for each vault
     const resultEntries = _.chain(vaultStrategyPairs)
       .map(({ vault, strategies }) => {
-        const vaultResults = _.chain(strategies)
+        const strategyResults = _.chain(strategies)
           .flatMap((strategy) => {
             const poolAddress = strategyToVault[strategy.toLowerCase()]
             const result = calculateStrategyAPR(
               strategy,
               poolAddress,
-              morphoOpportunities,
+              morphoOpportunities ?? [],
               'morpho',
               [...KATANA_REWARD_TOKEN_ADDRESSES]
             )
@@ -68,6 +72,9 @@ export class MorphoAprCalculator implements APRCalculator {
             return result || []
           })
           .value()
+        const vaultResults = lookupFailed
+          ? dropZeroResults(strategyResults)
+          : strategyResults
 
         return vaultResults.length > 0 ? [vault.address, vaultResults] : null
       })

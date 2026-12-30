@@ -194,11 +194,6 @@ export class DataCacheService {
       const morphoUnderlying = strategyAddress
         ? morphoUnderlyingByAddress[strategyAddress]
         : undefined
-      const strategyRewardsAPR = strategyRewards
-        ? strategyRewards.rawApr > 0
-          ? strategyRewards.rawApr
-          : strategy.strategyRewardsAPR ?? strategyRewards.rawApr
-        : strategy.strategyRewardsAPR ?? null
       const liveStrategyNetAPR =
         morphoUnderlying && this.hasLiveMorphoReplacement(morphoUnderlying)
           ? morphoUnderlying.replacementAPR
@@ -220,12 +215,14 @@ export class DataCacheService {
               },
             }
           : {}),
+        // Kong's value is this service's own last output, so a live result,
+        // including zero, always replaces it.
         ...(strategyRewards
           ? {
-              strategyRewardsAPR,
+              strategyRewardsAPR: strategyRewards.rawApr,
               rewardToken: strategyRewards.rewardToken
                 ? { ...strategyRewards.rewardToken }
-                : strategy.rewardToken ?? null,
+                : null,
               underlyingContract:
                 strategyRewards.underlyingContract ??
                 strategy.underlyingContract ??

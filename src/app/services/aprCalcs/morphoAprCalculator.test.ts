@@ -147,4 +147,47 @@ describe('MorphoAprCalculator', () => {
       },
     ])
   })
+
+  const calculate = async (
+    opportunities: unknown,
+    mapping: Record<string, string> = {
+      [STRATEGY_ADDRESS]: MORPHO_VAULT_ADDRESS,
+    },
+  ) => {
+    mocks.getActiveMorphoStrategies.mockReturnValue([STRATEGY_ADDRESS])
+    mocks.getMorphoVaultsFromStrategies.mockResolvedValue(mapping)
+    mocks.getMorphoOpportunities.mockResolvedValue(opportunities)
+
+    const results = await new MorphoAprCalculator().calculateVaultAPRs([vault])
+    return results[VAULT_ADDRESS]?.map((result) => result.breakdown.apr)
+  }
+
+  it('returns zero when every lookup succeeds and no campaign is live', async () => {
+    expect(await calculate([])).toEqual([0])
+  })
+
+  it('drops zero results when the Merkl request fails', async () => {
+    expect(await calculate(null)).toBeUndefined()
+  })
+
+  it('drops zero results but keeps positive ones when the vault mapping is empty', async () => {
+    const liveOpportunity = {
+      identifier: STRATEGY_ADDRESS,
+      name: 'KAT campaign',
+      campaigns: [
+        {
+          campaignId: 'campaign',
+          rewardToken: {
+            address: CANONICAL_KAT_ADDRESS,
+            symbol: 'KAT',
+            decimals: 18,
+          },
+        },
+      ],
+      aprRecord: { breakdowns: [{ identifier: 'campaign', value: 1.5 }] },
+    }
+
+    expect(await calculate([], {})).toBeUndefined()
+    expect(await calculate([liveOpportunity], {})).toEqual([1.5])
+  })
 })

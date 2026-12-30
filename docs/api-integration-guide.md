@@ -150,9 +150,11 @@ Notes:
 
 `MerklApiService.getErc20LogProcessorOpportunities()` fetches Merkl opportunities and campaign payloads.
 
-When `MERKL_BASE_URI` is left at the default `https://api.merkl.xyz`, it falls back to `https://api.merkl.fr` and `https://api-merkl.angle.money` before returning an empty result.
+When `MERKL_BASE_URI` is left at the default `https://api.merkl.xyz`, it falls back to `https://api.merkl.fr` and `https://api-merkl.angle.money` before giving up.
 
-If `MERKL_BASE_URI` is overridden to a custom proxy, staging host, or local mock, the service stays on that host and returns an empty result on failure.
+If `MERKL_BASE_URI` is overridden to a custom proxy, staging host, or local mock, the service stays on that host.
+
+On failure, the Sushi, Morpho and ERC20 log processor lookups return `null`; the other lookups return an empty result.
 
 ### 3) Blacklist filter
 
@@ -196,7 +198,8 @@ APR units:
 
 `DataCacheService.aggregateVaultResults()` sets:
 
-- `strategies[].strategyRewardsAPR` for active Morpho/Steer strategies as raw strategy APR in decimal form
+- `strategies[].strategyRewardsAPR` for active Morpho/Steer strategies as raw strategy APR in decimal form; `0` when there is no live campaign
+  - Kong's last `katRewardsAPR` is kept only when there is no live result, for example when a Merkl request fails or the RPC returns no pool/vault mapping
 - `strategies[].netAPR` from a successful live Morpho replacement when available, otherwise from Kong's on-chain oracle APR (including `0`); Kong `latestReportApr` is historical and is never exposed as a current strategy APR
 - `strategies[].rewardToken` and `strategies[].underlyingContract` when the strategy pool/token could be resolved
 - `apr.extra.katanaRewardsAPR` (legacy alias)

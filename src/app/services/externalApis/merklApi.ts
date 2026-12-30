@@ -280,7 +280,8 @@ export class MerklApiService {
     throw lastError
   }
 
-  async getSushiOpportunities(): Promise<MerklOpportunity[]> {
+  /** Returns `null` when the request fails. */
+  async getSushiOpportunities(): Promise<MerklOpportunity[] | null> {
     try {
       const params = {
         name: 'sushiswap',
@@ -292,11 +293,12 @@ export class MerklApiService {
       return this.filterCampaigns(opportunities)
     } catch (error) {
       console.error('Error fetching Sushi opportunities:', error)
-      return []
+      return null
     }
   }
 
-  async getMorphoOpportunities(): Promise<MerklOpportunity[]> {
+  /** Returns `null` when the request fails. */
+  async getMorphoOpportunities(): Promise<MerklOpportunity[] | null> {
     try {
       const params = {
         name: 'morpho',
@@ -308,7 +310,7 @@ export class MerklApiService {
       return this.filterCampaigns(opportunities)
     } catch (error) {
       console.error('Error fetching Morpho opportunities:', error)
-      return []
+      return null
     }
   }
 
@@ -348,11 +350,11 @@ export class MerklApiService {
    * - `campaigns`: true
    *
    * Handles responses that may either be a direct array of `MerklOpportunity` objects or an object containing an `opportunities` array.
-   * In case of an error, logs the error and returns an empty array.
+   * In case of an error, logs the error and returns `null`, so callers can tell a failure from an empty answer.
    *
-   * @returns {Promise<MerklOpportunity[]>} A promise that resolves to an array of `MerklOpportunity` objects.
+   * @returns {Promise<MerklOpportunity[] | null>} A promise that resolves to an array of `MerklOpportunity` objects, or `null` on failure.
    */
-  async getErc20LogProcessorOpportunities(): Promise<MerklOpportunity[]> {
+  async getErc20LogProcessorOpportunities(): Promise<MerklOpportunity[] | null> {
     try {
       const params = {
         status: 'LIVE',
@@ -386,7 +388,7 @@ export class MerklApiService {
       return filteredOpportunities
     } catch (error) {
       console.error('Error fetching ERC20 Log Processor opportunities:', error)
-      return []
+      return null
     }
   }
 

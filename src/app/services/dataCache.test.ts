@@ -752,4 +752,90 @@ describe('DataCacheService.generateVaultAPRData', () => {
 
     expect(data[vault.address].apr?.forwardAPR?.netAPR).toBeCloseTo(0.07)
   })
+
+  describe('strategy KAT rewards with a stored Kong value', () => {
+    const kongRewardToken = {
+      address: '0x7F1f4b4b29f5058fA32CC7a97141b8D7e5ABDC2d',
+      symbol: 'KAT',
+      decimals: 18,
+    }
+    const liveRewardToken = {
+      address: '0x00000000000000000000000000000000000000bb',
+      symbol: 'KAT',
+      decimals: 18,
+    }
+
+    const getStrategy = async (liveApr?: number) => {
+      const vault = makeVault({
+        strategies: [
+          {
+            address: STRATEGY_ADDRESS,
+            name: 'Steer Strategy',
+            status: 'active',
+            strategyRewardsAPR: 0.0057,
+            rewardToken: kongRewardToken,
+          },
+        ],
+      })
+      mocks.mockGetVaults.mockResolvedValue([vault])
+      // The Yearn calculator always returns a vault-level entry
+      mocks.mockCalculateYearnVaultAPRs.mockResolvedValue({
+        [vault.address]: [
+          {
+            vaultName: vault.name,
+            vaultAddress: vault.address,
+            poolType: 'yearn',
+            breakdown: {
+              apr: 0,
+              token: { address: '', symbol: '', decimals: 0 },
+              weight: 0,
+            },
+          },
+        ],
+      })
+      if (liveApr !== undefined) {
+        mocks.mockCalculateSushiVaultAPRs.mockResolvedValue({
+          [vault.address]: [
+            {
+              strategyAddress: STRATEGY_ADDRESS,
+              poolAddress: '0x00000000000000000000000000000000000000ff',
+              poolType: 'sushi',
+              breakdown: {
+                apr: liveApr,
+                token:
+                  liveApr > 0
+                    ? liveRewardToken
+                    : { address: '', symbol: '', decimals: 0 },
+                weight: 0,
+              },
+            },
+          ],
+        })
+      }
+
+      const data = await new DataCacheService().generateVaultAPRData()
+      return data[vault.address].strategies[0]
+    }
+
+    it('drops to zero when the campaign has ended', async () => {
+      expect(await getStrategy(0)).toMatchObject({
+        strategyRewardsAPR: 0,
+        rewardToken: null,
+      })
+    })
+
+    it('keeps the Kong value when there is no live result', async () => {
+      expect(await getStrategy()).toMatchObject({
+        strategyRewardsAPR: 0.0057,
+        rewardToken: kongRewardToken,
+      })
+    })
+
+    it('prefers a positive live value', async () => {
+      expect(await getStrategy(2)).toMatchObject({
+        strategyRewardsAPR: 0.02,
+        rewardToken: liveRewardToken,
+      })
+    })
+  })
 })
