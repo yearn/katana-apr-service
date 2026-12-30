@@ -143,4 +143,78 @@ describe('SushiAprCalculator', () => {
       },
     ])
   })
+
+  it('only clears the resolved strategy when a pool lookup fails', async () => {
+    const other = '0x00000000000000000000000000000000000000ff'
+    mocks.getActiveSushiStrategies.mockReturnValue([STRATEGY_ADDRESS, other])
+    mocks.getSushiPoolsFromStrategies.mockResolvedValue({
+      [STRATEGY_ADDRESS]: POOL_ADDRESS,
+    })
+    mocks.getSushiOpportunities.mockResolvedValue([])
+    mocks.getErc20LogProcessorOpportunities.mockResolvedValue([])
+
+    const results = await new SushiAprCalculator().calculateVaultAPRs([vault])
+    expect(results[VAULT_ADDRESS]).toMatchObject([
+      { strategyAddress: STRATEGY_ADDRESS, breakdown: { apr: 0 } },
+    ])
+  })
+
+  const makeOpportunity = (identifier: string, value: number) => ({
+    identifier,
+    name: 'KAT campaign',
+    campaigns: [
+      {
+        campaignId: 'campaign',
+        rewardToken: {
+          address: CANONICAL_KAT_ADDRESS,
+          symbol: 'KAT',
+          decimals: 18,
+        },
+      },
+    ],
+    aprRecord: { breakdowns: [{ identifier: 'campaign', value }] },
+  })
+
+  const calculate = async (lookups: {
+    pool: unknown
+    direct: unknown
+    mapping?: Record<string, string>
+  }) => {
+    mocks.getActiveSushiStrategies.mockReturnValue([STRATEGY_ADDRESS])
+    mocks.getSushiPoolsFromStrategies.mockResolvedValue(
+      lookups.mapping ?? { [STRATEGY_ADDRESS]: POOL_ADDRESS },
+    )
+    mocks.getSushiOpportunities.mockResolvedValue(lookups.pool)
+    mocks.getErc20LogProcessorOpportunities.mockResolvedValue(lookups.direct)
+
+    const results = await new SushiAprCalculator().calculateVaultAPRs([vault])
+    return results[VAULT_ADDRESS]?.map((result) => result.breakdown.apr)
+  }
+
+  it('returns zero when every lookup succeeds and no campaign is live', async () => {
+    expect(await calculate({ pool: [], direct: [] })).toEqual([0])
+  })
+
+  it.each([
+    ['pool', { pool: null, direct: [] }],
+    ['direct', { pool: [], direct: null }],
+  ])('drops zero results when the %s request fails', async (_name, lookups) => {
+    expect(await calculate(lookups)).toBeUndefined()
+  })
+
+  it('drops zero results when the pool mapping is empty', async () => {
+    expect(
+      await calculate({ pool: [], direct: [], mapping: {} }),
+    ).toBeUndefined()
+  })
+
+  it.each([
+    ['pool', { pool: null, direct: [makeOpportunity(STRATEGY_ADDRESS, 1.5)] }],
+    ['direct', { pool: [makeOpportunity(POOL_ADDRESS, 1.5)], direct: null }],
+  ])(
+    'keeps a positive value from the other source when the %s request fails',
+    async (_name, lookups) => {
+      expect(await calculate(lookups)).toEqual([1.5])
+    },
+  )
 })

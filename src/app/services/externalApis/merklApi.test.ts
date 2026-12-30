@@ -153,24 +153,101 @@ describe('MerklApiService', () => {
     consoleError.mockRestore()
   })
 
-  it('queries sushiswap opportunities using the live Merkl name filter', async () => {
-    mocks.fetchGet.mockImplementation(() => makeOkResponse([]))
+  it.each([
+    ['sushiswap', 'getSushiOpportunities'],
+    ['morpho', 'getMorphoOpportunities'],
+  ] as const)('requests only live %s opportunities', async (name, method) => {
+    mocks.fetchGet.mockImplementationOnce(() => makeOkResponse([]))
 
     const service = new MerklApiService()
-    await service.getSushiOpportunities()
+    expect(await service[method]()).toEqual([])
 
-    expect(mocks.fetchGet).toHaveBeenCalledWith(
-      expect.stringMatching(/\/v4\/opportunities\?.*name=sushiswap/),
+    expect(mocks.fetchGet).toHaveBeenCalledTimes(1)
+    const { pathname, searchParams } = new URL(mocks.fetchGet.mock.calls[0][0])
+    expect(pathname).toBe('/v4/opportunities')
+    expect(searchParams.get('name')).toBe(name)
+    expect(searchParams.getAll('status')).toEqual(['LIVE'])
+    expect(searchParams.get('campaigns')).toBe('true')
+    expect(searchParams.get('items')).toBe('100')
+    expect(searchParams.get('page')).toBe('0')
+  })
+
+  it('retries a malformed success response on the next Merkl host', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    mocks.fetchGet
+      .mockImplementationOnce(() => makeOkResponse({ error: 'unavailable' }))
+      .mockImplementationOnce(() => makeOkResponse({ opportunities: [] }))
+
+    expect(await new MerklApiService().getMorphoOpportunities()).toEqual([])
+    expect(mocks.fetchGet).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
+  })
+
+  it('discards partial pages if a later page is invalid', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const service = new MerklApiService('https://merkl-proxy.internal')
+    mocks.fetchGet
+      .mockImplementationOnce(() =>
+        makeOkResponse(Array(100).fill({ identifier: 'pool', campaigns: [] })),
+      )
+      .mockImplementationOnce(() => makeOkResponse({ opportunities: null }))
+
+    expect(await service.getSushiOpportunities()).toBeNull()
+    error.mockRestore()
+  })
+
+  it.each([
+    { opportunities: [], total: 101 },
+    { opportunities: [] },
+    { opportunities: [], total: 100 },
+    { opportunities: [{ identifier: 'changed' }], total: 102 },
+  ])('restarts on the next host for an inconsistent second page %j', async (secondPage) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const firstPage = Array(100).fill({ identifier: 'partial', campaigns: [] })
+    const fallback = [{ identifier: 'complete', campaigns: [] }]
+    mocks.fetchGet
+      .mockImplementationOnce(() => makeOkResponse({ opportunities: firstPage, total: 101 }))
+      .mockImplementationOnce(() => makeOkResponse(secondPage))
+      .mockImplementationOnce(() => makeOkResponse({ opportunities: fallback, total: 1 }))
+
+    expect(await new MerklApiService().getMorphoOpportunities()).toEqual(fallback)
+    expect(mocks.fetchGet).toHaveBeenCalledTimes(3)
+    const retry = new URL(mocks.fetchGet.mock.calls[2][0])
+    expect(retry.hostname).toBe('api.merkl.fr')
+    expect(retry.searchParams.get('page')).toBe('0')
+    warn.mockRestore()
+  })
+
+  it.each([100, 101])('stops when all %i declared opportunities arrive', async (total) => {
+    const opportunities = Array.from({ length: total }, (_, i) => ({
+      identifier: String(i),
+      campaigns: [],
+    }))
+    mocks.fetchGet.mockImplementationOnce(() =>
+      makeOkResponse({ opportunities: opportunities.slice(0, 100), total }),
     )
-    expect(mocks.fetchGet).toHaveBeenCalledWith(
-      expect.stringMatching(/\/v4\/opportunities\?.*campaigns=true/),
-    )
-    expect(mocks.fetchGet).toHaveBeenCalledWith(
-      expect.stringMatching(/\/v4\/opportunities\?.*items=100/),
-    )
-    expect(mocks.fetchGet).toHaveBeenCalledWith(
-      expect.stringMatching(/\/v4\/opportunities\?.*page=0/),
-    )
+    if (total > 100) {
+      mocks.fetchGet.mockImplementationOnce(() => makeOkResponse(opportunities.slice(100)))
+    }
+
+    expect(await new MerklApiService().getMorphoOpportunities()).toEqual(opportunities)
+    expect(mocks.fetchGet).toHaveBeenCalledTimes(Math.ceil(total / 100))
+  })
+
+  it('rejects invalid totals and pages with too many or too few opportunities', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const service = new MerklApiService('https://merkl-proxy.internal')
+    for (const total of [null, '0', -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      mocks.fetchGet.mockImplementationOnce(() => makeOkResponse({ opportunities: [], total }))
+      expect(await service.getMorphoOpportunities()).toBeNull()
+    }
+    for (const total of [0, 2]) {
+      mocks.fetchGet.mockImplementationOnce(() =>
+        makeOkResponse({ opportunities: [{ identifier: 'pool', campaigns: [] }], total }),
+      )
+      expect(await service.getMorphoOpportunities()).toBeNull()
+    }
+    error.mockRestore()
   })
 
   it('fetches additional Merkl pages when the current page is full', async () => {
@@ -198,8 +275,7 @@ describe('MerklApiService', () => {
     const service = new MerklApiService()
     const opportunities = await service.getErc20LogProcessorOpportunities()
 
-    expect(opportunities).toHaveLength(101)
-    expect(opportunities[100]).toEqual(secondPageOpportunity)
+    expect(opportunities).toEqual([...firstPage, secondPageOpportunity])
     expect(mocks.fetchGet).toHaveBeenNthCalledWith(
       1,
       expect.stringMatching(/\/v4\/opportunities\?.*items=100.*page=0/),
@@ -371,6 +447,8 @@ describe('MerklApiService', () => {
     const vaultAddress = '0x93Fec6639717b6215A48E5a72a162C50DCC40d68'
     const blacklistedCampaignId =
       '0xc5a22d022154d5c64ff14b2f4071f134eb83cf159f9f846ad0ba0908a755e86d'
+    const retainedCampaignId =
+      '0x1111111111111111111111111111111111111111111111111111111111111111'
 
     mocks.fetchGet.mockImplementation(() =>
       makeOkResponse([
@@ -394,8 +472,7 @@ describe('MerklApiService', () => {
               endTimestamp: 0,
             },
             {
-              campaignId:
-                '0x1111111111111111111111111111111111111111111111111111111111111111',
+              campaignId: retainedCampaignId,
               amount: '1',
               rewardToken: {
                 address: '0x6E9C1F88a960fE63387eb4b71BC525a9313d8461',
@@ -422,11 +499,9 @@ describe('MerklApiService', () => {
     const service = new MerklApiService()
     const opportunities = await service.getErc20LogProcessorOpportunities()
 
-    expect(opportunities).toHaveLength(1)
-    expect(opportunities[0].campaigns).toHaveLength(1)
-    expect(opportunities[0].campaigns?.[0]?.campaignId).not.toBe(
-      blacklistedCampaignId,
-    )
+    expect(opportunities).toMatchObject([
+      { campaigns: [{ campaignId: retainedCampaignId }] },
+    ])
 
     expect(mocks.logVaultAprDebug).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -481,6 +556,38 @@ describe('MerklApiService', () => {
     )
 
     consoleWarn.mockRestore()
+    consoleError.mockRestore()
+  })
+
+  it.each([
+    'getSushiOpportunities',
+    'getMorphoOpportunities',
+    'getErc20LogProcessorOpportunities',
+  ] as const)('%s returns null on failure and [] when empty', async (method) => {
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined)
+    const service = new MerklApiService('https://merkl-proxy.internal')
+
+    mocks.fetchGet.mockImplementationOnce(() => makeErrorResponse(502))
+    expect(await service[method]()).toBeNull()
+
+    for (const invalid of [
+      { error: 'unavailable' },
+      { opportunities: {} },
+      [{}],
+      { opportunities: [], total: 1 },
+    ]) {
+      mocks.fetchGet.mockImplementationOnce(() => makeOkResponse(invalid))
+      expect(await service[method]()).toBeNull()
+    }
+
+    mocks.fetchGet.mockImplementationOnce(() => makeOkResponse([]))
+    expect(await service[method]()).toEqual([])
+
+    mocks.fetchGet.mockImplementationOnce(() => makeOkResponse({ opportunities: [], total: 0 }))
+    expect(await service[method]()).toEqual([])
+
     consoleError.mockRestore()
   })
 })

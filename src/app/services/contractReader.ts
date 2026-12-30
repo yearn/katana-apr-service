@@ -1,8 +1,14 @@
 import { multicall } from '@wagmi/core'
 import _ from 'lodash'
-import { getAddress } from 'viem'
+import { getAddress, isAddress, zeroAddress, type Address } from 'viem'
 import { wagmiConfig } from '../config'
 import { MORPHO_LP_ABI, STEER_LP_ABI, STRATEGY_ABI } from '../types/contracts'
+
+// A successful call can still return an unset contract address.
+const isMappedAddress = (value: unknown): value is Address =>
+  typeof value === 'string' &&
+  value !== zeroAddress &&
+  isAddress(value, { strict: false })
 
 export class ContractReaderService {
   async getSushiPoolsFromStrategies(
@@ -27,10 +33,10 @@ export class ContractReaderService {
         steerLpResults
       )
         .map((result, index) =>
-          result.status === 'success' && result.result
+          result.status === 'success' && isMappedAddress(result.result)
             ? {
                 strategy: strategyAddresses[index],
-                steerLp: getAddress(result.result as string),
+                steerLp: getAddress(result.result),
               }
             : null
         )
@@ -55,10 +61,13 @@ export class ContractReaderService {
         poolResults
       )
         .map((poolResult, index) => {
-          if (poolResult.status === 'success' && poolResult.result) {
+          if (
+            poolResult.status === 'success' &&
+            isMappedAddress(poolResult.result)
+          ) {
             return {
               strategy: validSteerLps[index].strategy.toLowerCase(),
-              pool: getAddress(poolResult.result as string),
+              pool: getAddress(poolResult.result),
             }
           }
           return null
@@ -94,8 +103,8 @@ export class ContractReaderService {
         morphoVaultResults
       )
         .map((result, index) =>
-          result.status === 'success' && result.result
-            ? [strategyAddresses[index], getAddress(result.result as string)]
+          result.status === 'success' && isMappedAddress(result.result)
+            ? [strategyAddresses[index], getAddress(result.result)]
             : null
         )
         .compact()

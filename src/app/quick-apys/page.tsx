@@ -9,6 +9,7 @@ type StrategyDisplay = {
   key: string
   name: string
   status: string
+  unallocated: boolean
   netAPR: string
   strategyRewardsAPR: string
 }
@@ -86,8 +87,12 @@ export default function QuickAPYs(): React.ReactElement {
               key: strategy.address,
               name: strategy.name,
               status: strategy.status || 'unknown',
+              unallocated: strategy.details?.totalDebt === '0',
               netAPR: formatPercent(strategy.netAPR),
-              strategyRewardsAPR: formatPercent(strategy.strategyRewardsAPR),
+              strategyRewardsAPR:
+                strategy.strategyRewardsAPR == null
+                  ? '—'
+                  : `${formatPercent(strategy.strategyRewardsAPR)}%`,
             })),
           }
         })
@@ -207,8 +212,13 @@ export default function QuickAPYs(): React.ReactElement {
                                       }`}
                                       aria-hidden="true"
                                     />
-                                    <span className="truncate">
-                                      {strategy.name}
+                                    <span className="min-w-0">
+                                      <span className="block truncate">{strategy.name}</span>
+                                      {strategy.unallocated && (
+                                        <span className="block text-xs text-zinc-500 dark:text-zinc-400">
+                                          Unallocated
+                                        </span>
+                                      )}
                                     </span>
                                   </div>
                                 </td>
@@ -216,7 +226,7 @@ export default function QuickAPYs(): React.ReactElement {
                                   {strategy.netAPR}%
                                 </td>
                                 <td className="px-1 py-2 text-right text-sm tabular-nums">
-                                  {strategy.strategyRewardsAPR}%
+                                  {strategy.unallocated ? '—' : strategy.strategyRewardsAPR}
                                 </td>
                                 <td className="px-1 py-2 text-right text-sm text-zinc-400 dark:text-zinc-600">
                                   -

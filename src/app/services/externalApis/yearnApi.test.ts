@@ -191,6 +191,46 @@ describe('YearnApiService', () => {
     )
   })
 
+  it.each([
+    [{ currentDebt: '0', totalDebt: '10' }, '0'],
+    [{ currentDebt: 0 }, '0'],
+    [{ currentDebt: '0x00' }, '0'],
+    [{ totalDebt: '000' }, '0'],
+    [{ currentDebt: '1', totalDebt: '0' }, '1'],
+    [{ totalDebt: '9007199254740993' }, '9007199254740993'],
+    [{}, null],
+    [{ currentDebt: null }, null],
+    [{ currentDebt: '' }, null],
+    [{ currentDebt: '  ' }, null],
+    [{ currentDebt: 'invalid', totalDebt: '0' }, null],
+    [{ currentDebt: '-1' }, null],
+    [{ currentDebt: false }, null],
+    [{ currentDebt: 1.5 }, null],
+    [{ currentDebt: Number.MAX_SAFE_INTEGER + 1 }, null],
+  ] as const)('distinguishes zero and unknown debt for %j', async (debt, expected) => {
+    const address = '0x00000000000000000000000000000000000000aa'
+    const strategy = {
+      address: '0x00000000000000000000000000000000000000bb',
+      name: 'Morpho USDC Compounder',
+      status: 'inactive',
+      ...debt,
+    }
+    mocks.fetchGet.mockImplementationOnce(() => makeOkResponse({
+      address,
+      name: 'USDC yVault',
+      symbol: 'yvvbUSDC',
+      totalAssets: '10000000000000000000',
+      composition: [strategy],
+    }))
+
+    const service = new YearnApiService()
+    const vault = await service.getVaultByAddress(address)
+    expect(vault?.strategies[0].details?.totalDebt).toBe(expected)
+    const active = expected && expected !== '0' ? [strategy.address] : []
+    expect(service.getActiveMorphoStrategies(vault!)).toEqual(active)
+    expect(service.getMorphoCompounderStrategies(vault!)).toEqual([strategy.address])
+  })
+
   it('selects allocated and unallocated Morpho compounders for estimates', () => {
     const vault: YearnVault = {
       address: '0x00000000000000000000000000000000000000aa',

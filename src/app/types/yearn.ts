@@ -1,5 +1,5 @@
 export interface YearnStrategyDetails {
-  totalDebt: string
+  totalDebt: string | null
   totalGain: string
   totalLoss: string
   lastReport: number

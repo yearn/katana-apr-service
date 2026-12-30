@@ -191,14 +191,13 @@ export class DataCacheService {
       const strategyRewards = strategyAddress
         ? strategyRewardsByAddress[strategyAddress]
         : undefined
+      // An unallocated strategy skips Merkl. Clear its stored KAT rate
+      // without creating a new webhook component if it never had one.
+      const clearStoredKat =
+        strategy.details?.totalDebt === '0' && strategy.strategyRewardsAPR != null
       const morphoUnderlying = strategyAddress
         ? morphoUnderlyingByAddress[strategyAddress]
         : undefined
-      const strategyRewardsAPR = strategyRewards
-        ? strategyRewards.rawApr > 0
-          ? strategyRewards.rawApr
-          : strategy.strategyRewardsAPR ?? strategyRewards.rawApr
-        : strategy.strategyRewardsAPR ?? null
       const liveStrategyNetAPR =
         morphoUnderlying && this.hasLiveMorphoReplacement(morphoUnderlying)
           ? morphoUnderlying.replacementAPR
@@ -222,18 +221,18 @@ export class DataCacheService {
           : {}),
         ...(strategyRewards
           ? {
-              strategyRewardsAPR,
+              strategyRewardsAPR: strategyRewards.rawApr,
               rewardToken: strategyRewards.rewardToken
                 ? { ...strategyRewards.rewardToken }
-                : strategy.rewardToken ?? null,
+                : null,
               underlyingContract:
                 strategyRewards.underlyingContract ??
                 strategy.underlyingContract ??
                 null,
             }
           : {
-              strategyRewardsAPR: strategy.strategyRewardsAPR ?? null,
-              rewardToken: strategy.rewardToken ?? null,
+              strategyRewardsAPR: clearStoredKat ? 0 : strategy.strategyRewardsAPR ?? null,
+              rewardToken: clearStoredKat ? null : strategy.rewardToken ?? null,
               underlyingContract: strategy.underlyingContract ?? null,
             }),
       }
@@ -258,10 +257,9 @@ export class DataCacheService {
     const vaultKatanaBonusAPY = 0
 
     const katanaNativeYield = vault.apr?.netAPR || 0
-    const forwardAPR = this.buildForwardAPR(
-      vault,
-      morphoUnderlyingResults,
-    )
+    const forwardAPR = morphoUnderlyingResults.length
+      ? this.buildForwardAPR(vault, morphoUnderlyingByAddress)
+      : vault.apr?.forwardAPR
 
     const apr = {
       ...vault.apr,
@@ -295,52 +293,36 @@ export class DataCacheService {
 
   private buildForwardAPR(
     vault: YearnVault,
-    morphoUnderlyingResults: MorphoUnderlyingAprResult[],
+    morphoByStrategy: Record<string, MorphoUnderlyingAprResult>,
   ): YearnVaultAPY['forwardAPR'] | undefined {
-    if (morphoUnderlyingResults.length === 0) {
-      return vault.apr?.forwardAPR
+    let netAPR = 0
+    const weighted = {
+      baseAPR: 0,
+      rewardsAPR: 0,
+      estimatedAPR: 0,
+      coveredDebtRatio: 0,
     }
 
-    const liveMorphoResults = morphoUnderlyingResults.filter(
-      this.hasLiveMorphoReplacement,
-    )
-    const morphoReplacementByStrategy = new Map(
-      liveMorphoResults.map((result) => [
-        result.strategyAddress.toLowerCase(),
-        result.replacementAPR,
-      ]),
-    )
-    const allocatedStrategies = (vault.strategies || [])
-      .map((strategy) => ({
-        strategy,
-        debtShare: this.getStrategyDebtShare(strategy, vault),
-      }))
-      .filter(({ debtShare }) => debtShare > 0)
+    for (const strategy of vault.strategies) {
+      // Dropping an unknown allocation would publish a partial (possibly zero)
+      // vault estimate. Only a confirmed zero can be skipped.
+      const debtShare = this.getStrategyDebtShare(strategy, vault)
+      if (debtShare === null) return vault.apr?.forwardAPR
+      if (debtShare === 0) continue
 
-    const strategiesWithForwardAPR = allocatedStrategies.map((allocation) => ({
-      ...allocation,
-      forwardAPR:
-        morphoReplacementByStrategy.get(
-          allocation.strategy.address.toLowerCase(),
-        ) ?? this.getKongOracleAPR(allocation.strategy),
-    }))
-    const hasCompleteForwardCoverage = strategiesWithForwardAPR.every(
-      ({ forwardAPR }) => forwardAPR !== null,
-    )
-    if (!hasCompleteForwardCoverage) {
-      return vault.apr?.forwardAPR
+      const morpho = morphoByStrategy[strategy.address.toLowerCase()]
+      let forwardAPR = this.getKongOracleAPR(strategy)
+      if (morpho && this.hasLiveMorphoReplacement(morpho)) {
+        forwardAPR = morpho.replacementAPR
+        weighted.baseAPR += morpho.morphoBaseAPR * debtShare
+        weighted.rewardsAPR += morpho.morphoRewardsAPR * debtShare
+        weighted.estimatedAPR += morpho.replacementAPR * debtShare
+        weighted.coveredDebtRatio += debtShare
+      }
+
+      if (forwardAPR === null) return vault.apr?.forwardAPR
+      netAPR += this.computeNetStrategyForwardAPR(forwardAPR, debtShare, vault)
     }
-
-    const netAPR = strategiesWithForwardAPR.reduce((sum, allocation) => {
-      return (
-        sum +
-        this.computeNetStrategyForwardAPR(
-          allocation.forwardAPR!,
-          allocation.debtShare,
-          vault,
-        )
-      )
-    }, 0)
 
     return {
       type: vault.apr?.forwardAPR?.type || '',
@@ -353,52 +335,10 @@ export class DataCacheService {
         cvxAPR: null,
         rewardsAPR: null,
       },
-      morphoUnderlying: this.buildVaultMorphoUnderlyingAPR(
-        vault,
-        liveMorphoResults,
-      ),
-    }
-  }
-
-  private buildVaultMorphoUnderlyingAPR(
-    vault: YearnVault,
-    morphoUnderlyingResults: Array<
-      MorphoUnderlyingAprResult & { replacementAPR: number }
-    >,
-  ): NonNullable<YearnVaultAPY['forwardAPR']>['morphoUnderlying'] {
-    const weighted = morphoUnderlyingResults.reduce(
-      (accumulator, result) => {
-        const strategy = vault.strategies.find(
-          (candidate) =>
-            candidate.address.toLowerCase() ===
-            result.strategyAddress.toLowerCase(),
-        )
-        if (!strategy) {
-          return accumulator
-        }
-
-        const debtShare = this.getStrategyDebtShare(strategy, vault)
-        if (debtShare <= 0) {
-          return accumulator
-        }
-
-        accumulator.baseAPR += result.morphoBaseAPR * debtShare
-        accumulator.rewardsAPR += result.morphoRewardsAPR * debtShare
-        accumulator.estimatedAPR += result.replacementAPR * debtShare
-        accumulator.coveredDebtRatio += debtShare
-        return accumulator
+      morphoUnderlying: {
+        ...weighted,
+        estimatedAPY: this.convertAprToWeeklyApy(weighted.estimatedAPR),
       },
-      {
-        baseAPR: 0,
-        rewardsAPR: 0,
-        estimatedAPR: 0,
-        coveredDebtRatio: 0,
-      },
-    )
-
-    return {
-      ...weighted,
-      estimatedAPY: this.convertAprToWeeklyApy(weighted.estimatedAPR),
     }
   }
 
@@ -439,22 +379,24 @@ export class DataCacheService {
   private getStrategyDebtShare(
     strategy: YearnStrategy,
     vault: YearnVault,
-  ): number {
+  ): number | null {
+    const totalDebt = strategy.details?.totalDebt
+    if (totalDebt === '0') return 0
+
     const debtRatio = this.toFiniteNumber(strategy.details?.debtRatio)
     if (debtRatio > 0) {
       return debtRatio / 10_000
     }
 
+    // Small positive allocations can round to zero in basis points.
+    const totalAssets = vault.tvl?.totalAssets
+    if (!totalDebt || !totalAssets) return null
     try {
-      const strategyDebt = BigInt(String(strategy.details?.totalDebt ?? '0'))
-      const vaultTotalAssets = BigInt(String(vault.tvl?.totalAssets ?? '0'))
-      if (strategyDebt <= BigInt(0) || vaultTotalAssets <= BigInt(0)) {
-        return 0
-      }
-
-      return Number(strategyDebt) / Number(vaultTotalAssets)
+      const debt = Number(BigInt(totalDebt))
+      const share = debt / Number(BigInt(totalAssets))
+      return debt > 0 && share > 0 && Number.isFinite(share) ? share : null
     } catch {
-      return 0
+      return null
     }
   }
 

@@ -79,9 +79,7 @@ describe('MorphoAprCalculator', () => {
 
   it('includes canonical and wrapped KAT campaign aliases for lender-borrower strategies', async () => {
     mocks.getActiveMorphoStrategies.mockReturnValue([STRATEGY_ADDRESS])
-    mocks.getMorphoVaultsFromStrategies.mockResolvedValue({
-      [STRATEGY_ADDRESS]: MORPHO_VAULT_ADDRESS,
-    })
+    mocks.getMorphoVaultsFromStrategies.mockResolvedValue({})
     mocks.getMorphoOpportunities.mockResolvedValue([
       {
         identifier: STRATEGY_ADDRESS,
@@ -119,7 +117,7 @@ describe('MorphoAprCalculator', () => {
     expect(results[VAULT_ADDRESS]).toEqual([
       {
         strategyAddress: STRATEGY_ADDRESS,
-        poolAddress: MORPHO_VAULT_ADDRESS,
+        poolAddress: '',
         poolType: 'morpho',
         breakdown: {
           apr: 1.25,
@@ -133,7 +131,7 @@ describe('MorphoAprCalculator', () => {
       },
       {
         strategyAddress: STRATEGY_ADDRESS,
-        poolAddress: MORPHO_VAULT_ADDRESS,
+        poolAddress: '',
         poolType: 'morpho',
         breakdown: {
           apr: 0.75,
@@ -146,5 +144,83 @@ describe('MorphoAprCalculator', () => {
         },
       },
     ])
+  })
+
+  const compounder = {
+    ...vault.strategies[0],
+    name: 'Morpho Yearn OG v2 USDT Compounder',
+  }
+
+  it('clears ended direct lender rewards without a vault mapping', async () => {
+    mocks.getActiveMorphoStrategies.mockReturnValue([STRATEGY_ADDRESS])
+    mocks.getMorphoVaultsFromStrategies.mockResolvedValue({})
+    mocks.getMorphoOpportunities.mockResolvedValue([])
+
+    const results = await new MorphoAprCalculator().calculateVaultAPRs([vault])
+    expect(mocks.getMorphoVaultsFromStrategies).not.toHaveBeenCalled()
+    expect(results[VAULT_ADDRESS]).toMatchObject([
+      { strategyAddress: STRATEGY_ADDRESS, breakdown: { apr: 0 } },
+    ])
+  })
+
+  it('only clears the resolved compounder in a partial multicall', async () => {
+    const other = '0x00000000000000000000000000000000000000ff'
+    mocks.getActiveMorphoStrategies.mockReturnValue([STRATEGY_ADDRESS, other])
+    mocks.getMorphoVaultsFromStrategies.mockResolvedValue({
+      [STRATEGY_ADDRESS]: MORPHO_VAULT_ADDRESS,
+    })
+    mocks.getMorphoOpportunities.mockResolvedValue([])
+
+    const results = await new MorphoAprCalculator().calculateVaultAPRs([
+      { ...vault, strategies: [compounder, { ...compounder, address: other }] },
+    ])
+    expect(results[VAULT_ADDRESS]).toMatchObject([
+      { strategyAddress: STRATEGY_ADDRESS, breakdown: { apr: 0 } },
+    ])
+  })
+
+  const calculate = async (
+    opportunities: unknown,
+    mapping: Record<string, string> = {
+      [STRATEGY_ADDRESS]: MORPHO_VAULT_ADDRESS,
+    },
+  ) => {
+    mocks.getActiveMorphoStrategies.mockReturnValue([STRATEGY_ADDRESS])
+    mocks.getMorphoVaultsFromStrategies.mockResolvedValue(mapping)
+    mocks.getMorphoOpportunities.mockResolvedValue(opportunities)
+
+    const results = await new MorphoAprCalculator().calculateVaultAPRs([
+      { ...vault, strategies: [compounder] },
+    ])
+    return results[VAULT_ADDRESS]?.map((result) => result.breakdown.apr)
+  }
+
+  it('returns zero when every lookup succeeds and no campaign is live', async () => {
+    expect(await calculate([])).toEqual([0])
+  })
+
+  it('drops zero results when the Merkl request fails', async () => {
+    expect(await calculate(null)).toBeUndefined()
+  })
+
+  it('drops zero results but keeps positive ones when the vault mapping is empty', async () => {
+    const liveOpportunity = {
+      identifier: STRATEGY_ADDRESS,
+      name: 'KAT campaign',
+      campaigns: [
+        {
+          campaignId: 'campaign',
+          rewardToken: {
+            address: CANONICAL_KAT_ADDRESS,
+            symbol: 'KAT',
+            decimals: 18,
+          },
+        },
+      ],
+      aprRecord: { breakdowns: [{ identifier: 'campaign', value: 1.5 }] },
+    }
+
+    expect(await calculate([], {})).toBeUndefined()
+    expect(await calculate([liveOpportunity], {})).toEqual([1.5])
   })
 })

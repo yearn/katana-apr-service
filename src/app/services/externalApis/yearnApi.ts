@@ -21,9 +21,9 @@ type KongVaultCompositionItem = {
   address?: string
   name?: string
   status?: string
-  currentDebt?: string
+  currentDebt?: string | number | null
   maxDebt?: string
-  totalDebt?: string
+  totalDebt?: string | number | null
   totalGain?: string
   totalLoss?: string
   lastReport?: string | number
@@ -122,6 +122,18 @@ const toStringValue = (value: unknown, fallback = '0'): string =>
 const normalizeBasisPoints = (value: unknown): number => toNumber(value) / 10_000
 const KATANA_ACCOUNTANT_DEFAULT_MAX_FEE_BPS = 5_000
 
+// Debt is an unsigned base-unit amount. In particular, BigInt('') would
+// convert missing evidence into a zero that clears stored KAT rewards.
+const normalizeStrategyDebt = (value: unknown): string | null => {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? String(value) : null
+  }
+  if (typeof value !== 'string' || !/^(?:[0-9]+|0x[0-9a-f]+)$/i.test(value)) {
+    return null
+  }
+  return BigInt(value).toString()
+}
+
 const normalizeShareValue = (
   value: unknown,
   decimals: number,
@@ -192,7 +204,7 @@ const mapKongCompositionToYearnStrategy = (
     return null
   }
 
-  const totalDebt = toStringValue(strategy.currentDebt ?? strategy.totalDebt)
+  const totalDebt = normalizeStrategyDebt(strategy.currentDebt ?? strategy.totalDebt)
   const estimatedKatRewardsAPR = toFiniteNumberOrNull(
     strategy.performance?.estimated?.components?.katRewardsAPR,
   )
