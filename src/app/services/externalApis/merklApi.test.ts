@@ -153,24 +153,23 @@ describe('MerklApiService', () => {
     consoleError.mockRestore()
   })
 
-  it('queries sushiswap opportunities using the live Merkl name filter', async () => {
-    mocks.fetchGet.mockImplementation(() => makeOkResponse([]))
+  it.each([
+    ['sushiswap', 'getSushiOpportunities'],
+    ['morpho', 'getMorphoOpportunities'],
+  ] as const)('requests only live %s opportunities', async (name, method) => {
+    mocks.fetchGet.mockImplementationOnce(() => makeOkResponse([]))
 
     const service = new MerklApiService()
-    await service.getSushiOpportunities()
+    expect(await service[method]()).toEqual([])
 
-    expect(mocks.fetchGet).toHaveBeenCalledWith(
-      expect.stringMatching(/\/v4\/opportunities\?.*name=sushiswap/),
-    )
-    expect(mocks.fetchGet).toHaveBeenCalledWith(
-      expect.stringMatching(/\/v4\/opportunities\?.*campaigns=true/),
-    )
-    expect(mocks.fetchGet).toHaveBeenCalledWith(
-      expect.stringMatching(/\/v4\/opportunities\?.*items=100/),
-    )
-    expect(mocks.fetchGet).toHaveBeenCalledWith(
-      expect.stringMatching(/\/v4\/opportunities\?.*page=0/),
-    )
+    expect(mocks.fetchGet).toHaveBeenCalledTimes(1)
+    const { pathname, searchParams } = new URL(mocks.fetchGet.mock.calls[0][0])
+    expect(pathname).toBe('/v4/opportunities')
+    expect(searchParams.get('name')).toBe(name)
+    expect(searchParams.getAll('status')).toEqual(['LIVE'])
+    expect(searchParams.get('campaigns')).toBe('true')
+    expect(searchParams.get('items')).toBe('100')
+    expect(searchParams.get('page')).toBe('0')
   })
 
   it('retries a malformed success response on the next Merkl host', async () => {
@@ -222,8 +221,7 @@ describe('MerklApiService', () => {
     const service = new MerklApiService()
     const opportunities = await service.getErc20LogProcessorOpportunities()
 
-    expect(opportunities).toHaveLength(101)
-    expect(opportunities[100]).toEqual(secondPageOpportunity)
+    expect(opportunities).toEqual([...firstPage, secondPageOpportunity])
     expect(mocks.fetchGet).toHaveBeenNthCalledWith(
       1,
       expect.stringMatching(/\/v4\/opportunities\?.*items=100.*page=0/),
@@ -395,6 +393,8 @@ describe('MerklApiService', () => {
     const vaultAddress = '0x93Fec6639717b6215A48E5a72a162C50DCC40d68'
     const blacklistedCampaignId =
       '0xc5a22d022154d5c64ff14b2f4071f134eb83cf159f9f846ad0ba0908a755e86d'
+    const retainedCampaignId =
+      '0x1111111111111111111111111111111111111111111111111111111111111111'
 
     mocks.fetchGet.mockImplementation(() =>
       makeOkResponse([
@@ -418,8 +418,7 @@ describe('MerklApiService', () => {
               endTimestamp: 0,
             },
             {
-              campaignId:
-                '0x1111111111111111111111111111111111111111111111111111111111111111',
+              campaignId: retainedCampaignId,
               amount: '1',
               rewardToken: {
                 address: '0x6E9C1F88a960fE63387eb4b71BC525a9313d8461',
@@ -446,11 +445,9 @@ describe('MerklApiService', () => {
     const service = new MerklApiService()
     const opportunities = await service.getErc20LogProcessorOpportunities()
 
-    expect(opportunities).toHaveLength(1)
-    expect(opportunities[0].campaigns).toHaveLength(1)
-    expect(opportunities[0].campaigns?.[0]?.campaignId).not.toBe(
-      blacklistedCampaignId,
-    )
+    expect(opportunities).toMatchObject([
+      { campaigns: [{ campaignId: retainedCampaignId }] },
+    ])
 
     expect(mocks.logVaultAprDebug).toHaveBeenCalledWith(
       expect.objectContaining({

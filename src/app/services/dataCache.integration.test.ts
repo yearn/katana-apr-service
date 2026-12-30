@@ -1,17 +1,37 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { multicall } from '@wagmi/core'
+import { zeroAddress } from 'viem'
 import type { Opportunity } from './aprCalcs/types'
-import { ContractReaderService } from './contractReader'
 import { DataCacheService } from './dataCache'
 import { MorphoApiService } from './externalApis/morphoApi'
 import { CANONICAL_KAT_ADDRESS } from './katanaRewardTokens'
 
+vi.mock('@wagmi/core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@wagmi/core')>()),
+  multicall: vi.fn(),
+}))
+
 const VAULT = '0x00000000000000000000000000000000000000aa'
 const STRATEGY = '0x00000000000000000000000000000000000000bb'
 const POOL = '0x00000000000000000000000000000000000000cc'
+const SIBLING = '0x00000000000000000000000000000000000000dd'
 const STORED_KAT = 0.0057
 const MORPHO_APR = 0.060718
 
-// Keep the Kong mapper, Merkl filters, calculators and aggregation in the test.
+// Only the selected call for STRATEGY returns an unset address. Other
+// strategies in the same multicall still resolve to a working pool.
+const mockMappings = (unsetMethod?: 'vault' | 'STEER_LP' | 'pool') => {
+  vi.mocked(multicall).mockImplementation(async (_, { contracts }) =>
+    contracts.map(({ address, functionName }) => {
+      if (address.toLowerCase() === STRATEGY && functionName === unsetMethod) {
+        return { status: 'success', result: zeroAddress }
+      }
+      return { status: 'success', result: functionName === 'STEER_LP' ? address : POOL }
+    }),
+  )
+}
+
+// Keep the contract reader, Kong mapper, Merkl filters and calculators in the test.
 const calculate = async (
   composition: object[],
   direct: Opportunity[] = [],
@@ -41,6 +61,7 @@ const calculate = async (
     if (searchParams.get('type') === 'ERC20LOGPROCESSOR') {
       return Response.json(direct)
     }
+    if (searchParams.get('name') === 'morpho') return Response.json(direct)
     if (searchParams.get('name') === 'sushiswap') return Response.json(pools)
     return Response.json([])
   })
@@ -60,6 +81,7 @@ const katCampaign = {
   campaignId: 'kat',
   rewardToken: { address: CANONICAL_KAT_ADDRESS, symbol: 'KAT', decimals: 18 },
 }
+const otherToken = { address: POOL, symbol: 'OTHER', decimals: 18 }
 const live: Opportunity = {
   identifier: STRATEGY,
   name: 'Live KAT',
@@ -69,21 +91,13 @@ const live: Opportunity = {
 const other: Opportunity = {
   identifier: STRATEGY,
   name: 'Other reward',
-  campaigns: [
-    {
-      campaignId: 'other',
-      rewardToken: { address: POOL, symbol: 'OTHER', decimals: 18 },
-    },
-  ],
+  campaigns: [{ campaignId: 'other', rewardToken: otherToken }],
   aprRecord: { breakdowns: [{ identifier: 'other', value: 3 }] },
 }
 
 describe('strategy APRs from Kong and Merkl', () => {
   beforeEach(() => {
-    const reader = ContractReaderService.prototype
-    const mapping = { [STRATEGY]: POOL }
-    vi.spyOn(reader, 'getMorphoVaultsFromStrategies').mockResolvedValue(mapping)
-    vi.spyOn(reader, 'getSushiPoolsFromStrategies').mockResolvedValue(mapping)
+    mockMappings()
     vi.spyOn(MorphoApiService.prototype, 'getVaultAprEstimates').mockResolvedValue({
       [POOL]: { baseAPY: 0.052, rewardsAPR: 0.01 },
     })
@@ -92,6 +106,77 @@ describe('strategy APRs from Kong and Merkl', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['vault', compounder],
+    ['STEER_LP', strategy],
+    ['pool', strategy],
+  ] as const)(
+    'preserves stored KAT only for the strategy with a zero %s address',
+    async (method, target) => {
+      mockMappings(method)
+      const vault = await calculate([target, { ...target, address: SIBLING }])
+
+      expect(vault.strategies).toMatchObject([
+        {
+          address: STRATEGY,
+          strategyRewardsAPR: STORED_KAT,
+          rewardToken: katCampaign.rewardToken,
+        },
+        { address: SIBLING, strategyRewardsAPR: 0, rewardToken: null },
+      ])
+      if (method === 'vault') {
+        expect(vault.strategies[0].morphoUnderlyingAPR?.morphoVaultAddress).toBeNull()
+        expect(vault.strategies[1].netAPR).toBeCloseTo(MORPHO_APR, 6)
+      }
+    },
+  )
+
+  it.each([
+    ['vault', compounder],
+    ['pool', strategy],
+  ] as const)('keeps direct rewards with a zero %s address', async (method, target) => {
+    mockMappings(method)
+    const vault = await calculate([target], [live])
+    expect(vault.strategies[0].strategyRewardsAPR).toBe(0.015)
+    expect(vault.strategies[0].underlyingContract).toBeNull()
+  })
+
+  it.each([STORED_KAT, null])(
+    'preserves %s when the same active campaign reports KAT and a different token',
+    async (stored) => {
+      const conflict = {
+        ...live,
+        campaigns: [{ campaignId: 'KAT', rewardToken: otherToken }],
+      }
+      const performance = { estimated: { components: { katRewardsAPR: stored } } }
+      for (const matches of [[conflict, live], [live, conflict]]) {
+        for (const target of [strategy, compounder]) {
+          const vault = await calculate([{ ...target, performance }], matches)
+          expect(vault.strategies[0].strategyRewardsAPR).toBe(stored)
+          expect(vault.strategies[0].rewardToken).toEqual(
+            stored === null ? null : katCampaign.rewardToken,
+          )
+        }
+      }
+    },
+  )
+
+  it('ignores an expired token conflict and keeps a live direct zero over pool KAT', async () => {
+    const direct = {
+      ...live,
+      campaigns: [
+        { ...katCampaign, rewardToken: otherToken, endTimestamp: 1 },
+        katCampaign,
+      ],
+      aprRecord: { breakdowns: [{ identifier: 'kat', value: 0 }] },
+    }
+    const vault = await calculate([strategy], [direct], [{ ...live, identifier: POOL }])
+    expect(vault.strategies[0]).toMatchObject({
+      strategyRewardsAPR: 0,
+      rewardToken: katCampaign.rewardToken,
+    })
   })
 
   it.each([1e18, null])(

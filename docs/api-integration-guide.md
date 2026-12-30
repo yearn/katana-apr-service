@@ -214,7 +214,7 @@ The API returns `details.totalDebt` as a decimal string in base units or `null` 
   - Check all opportunities with the selected identifier. Count each campaign ID once, using its own APR breakdown. If duplicate records disagree about the rate or token, keep the stored estimate.
   - Publish zero when the required lookups succeed and no active KAT campaign remains. Ignore campaigns before their start or at or after their end. A numeric zero in a live breakdown is valid.
   - Keep Kong's last `katRewardsAPR` (or `null` if unavailable) when a live KAT campaign lacks a usable breakdown. Never sum an incomplete set of active KAT campaigns.
-  - Check mappings per strategy. Morpho compounders need a vault mapping. Morpho strategies named `Lender Borrower` use direct rewards and have no vault mapping requirement. Steer strategies need a pool mapping and both Merkl requests to confirm zero.
+  - Check mappings per strategy. A zero address from a vault, Steer LP or pool lookup counts as an unavailable mapping. Morpho compounders need a vault mapping. Morpho strategies named `Lender Borrower` use direct rewards and have no vault mapping requirement. Steer strategies need a pool mapping and both Merkl requests to confirm zero.
   - A positive result from a successful source can still replace Kong's value if another source or mapping is unavailable.
 - `strategies[].netAPR` from a successful live Morpho replacement when available, otherwise from Kong's on-chain oracle APR (including `0`); Kong `latestReportApr` is historical and is never exposed as a current strategy APR
 - `strategies[].rewardToken` and `strategies[].underlyingContract` when the strategy pool/token could be resolved

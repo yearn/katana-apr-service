@@ -163,6 +163,7 @@ const getStrategyRewardsByAddress = (
   // Keep exact and suffixed identifiers separate, even when both match
   // the same address.
   const rewards = new Map<string, TokenBreakdown>()
+  const nonTargetIds = new Set<string>()
   for (const opportunity of opportunities) {
     if (!identifierEqualsAddress(opportunity.identifier, match.identifier)) continue
     if (!Array.isArray(opportunity.campaigns)) return null
@@ -179,10 +180,12 @@ const getStrategyRewardsByAddress = (
       const isTarget = targetTokens.some((token) =>
         safeIsAddressEqual(rewardToken.address, token),
       )
-      if (!isTarget) continue
-
-      if (typeof campaignId !== 'string' || !campaignId) return null
-      const id = campaignId.toLowerCase()
+      const id = typeof campaignId === 'string' ? campaignId.toLowerCase() : ''
+      if (!isTarget) {
+        if (id) nonTargetIds.add(id)
+        continue
+      }
+      if (!id) return null
       const apr = getCampaignApr(opportunity, id)
       if (apr === null) return null
 
@@ -209,6 +212,12 @@ const getStrategyRewardsByAddress = (
         weight: 0,
       })
     }
+  }
+
+  // An active campaign reported as both KAT and another token is ambiguous
+  // in either response order. Unrelated campaigns need no APR breakdown.
+  for (const id of rewards.keys()) {
+    if (nonTargetIds.has(id)) return null
   }
 
   // The order also determines which reward token the strategy exposes.
