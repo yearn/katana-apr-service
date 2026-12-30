@@ -196,6 +196,60 @@ describe('MerklApiService', () => {
     error.mockRestore()
   })
 
+  it.each([
+    { opportunities: [], total: 101 },
+    { opportunities: [] },
+    { opportunities: [], total: 100 },
+    { opportunities: [{ identifier: 'changed' }], total: 102 },
+  ])('restarts on the next host for an inconsistent second page %j', async (secondPage) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const firstPage = Array(100).fill({ identifier: 'partial', campaigns: [] })
+    const fallback = [{ identifier: 'complete', campaigns: [] }]
+    mocks.fetchGet
+      .mockImplementationOnce(() => makeOkResponse({ opportunities: firstPage, total: 101 }))
+      .mockImplementationOnce(() => makeOkResponse(secondPage))
+      .mockImplementationOnce(() => makeOkResponse({ opportunities: fallback, total: 1 }))
+
+    expect(await new MerklApiService().getMorphoOpportunities()).toEqual(fallback)
+    expect(mocks.fetchGet).toHaveBeenCalledTimes(3)
+    const retry = new URL(mocks.fetchGet.mock.calls[2][0])
+    expect(retry.hostname).toBe('api.merkl.fr')
+    expect(retry.searchParams.get('page')).toBe('0')
+    warn.mockRestore()
+  })
+
+  it.each([100, 101])('stops when all %i declared opportunities arrive', async (total) => {
+    const opportunities = Array.from({ length: total }, (_, i) => ({
+      identifier: String(i),
+      campaigns: [],
+    }))
+    mocks.fetchGet.mockImplementationOnce(() =>
+      makeOkResponse({ opportunities: opportunities.slice(0, 100), total }),
+    )
+    if (total > 100) {
+      mocks.fetchGet.mockImplementationOnce(() => makeOkResponse(opportunities.slice(100)))
+    }
+
+    expect(await new MerklApiService().getMorphoOpportunities()).toEqual(opportunities)
+    expect(mocks.fetchGet).toHaveBeenCalledTimes(Math.ceil(total / 100))
+  })
+
+  it('rejects invalid totals and pages with too many or too few opportunities', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const service = new MerklApiService('https://merkl-proxy.internal')
+    for (const total of [null, '0', -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      mocks.fetchGet.mockImplementationOnce(() => makeOkResponse({ opportunities: [], total }))
+      expect(await service.getMorphoOpportunities()).toBeNull()
+    }
+    for (const total of [0, 2]) {
+      mocks.fetchGet.mockImplementationOnce(() =>
+        makeOkResponse({ opportunities: [{ identifier: 'pool', campaigns: [] }], total }),
+      )
+      expect(await service.getMorphoOpportunities()).toBeNull()
+    }
+    error.mockRestore()
+  })
+
   it('fetches additional Merkl pages when the current page is full', async () => {
     const firstPage = Array.from({ length: 100 }, (_, index) => ({
       chainId: 747474,
@@ -518,12 +572,20 @@ describe('MerklApiService', () => {
     mocks.fetchGet.mockImplementationOnce(() => makeErrorResponse(502))
     expect(await service[method]()).toBeNull()
 
-    for (const invalid of [{ error: 'unavailable' }, { opportunities: {} }, [{}]]) {
+    for (const invalid of [
+      { error: 'unavailable' },
+      { opportunities: {} },
+      [{}],
+      { opportunities: [], total: 1 },
+    ]) {
       mocks.fetchGet.mockImplementationOnce(() => makeOkResponse(invalid))
       expect(await service[method]()).toBeNull()
     }
 
     mocks.fetchGet.mockImplementationOnce(() => makeOkResponse([]))
+    expect(await service[method]()).toEqual([])
+
+    mocks.fetchGet.mockImplementationOnce(() => makeOkResponse({ opportunities: [], total: 0 }))
     expect(await service[method]()).toEqual([])
 
     consoleError.mockRestore()

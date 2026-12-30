@@ -34,8 +34,17 @@ const mockMappings = (unsetMethod?: 'vault' | 'STEER_LP' | 'pool') => {
 // Keep the contract reader, Kong mapper, Merkl filters and calculators in the test.
 const calculate = async (
   composition: object[],
-  direct: Opportunity[] = [],
-  pools: Opportunity[] = [],
+  {
+    direct = [],
+    pools = [],
+    morpho = [],
+    ...snapshot
+  }: {
+    direct?: Opportunity[]
+    pools?: Opportunity[]
+    morpho?: Opportunity[] | { opportunities: Opportunity[]; total: number }
+    totalAssets?: string
+  } = {},
 ) => {
   vi.stubGlobal('fetch', async (url: string) => {
     const { pathname, searchParams } = new URL(url)
@@ -55,13 +64,14 @@ const calculate = async (
         name: 'Test Vault',
         symbol: 'TEST',
         totalAssets: '1000000000000000000',
+        ...snapshot,
         composition,
       })
     }
     if (searchParams.get('type') === 'ERC20LOGPROCESSOR') {
       return Response.json(direct)
     }
-    if (searchParams.get('name') === 'morpho') return Response.json(direct)
+    if (searchParams.get('name') === 'morpho') return Response.json(morpho)
     if (searchParams.get('name') === 'sushiswap') return Response.json(pools)
     return Response.json([])
   })
@@ -82,6 +92,11 @@ const katCampaign = {
   rewardToken: { address: CANONICAL_KAT_ADDRESS, symbol: 'KAT', decimals: 18 },
 }
 const otherToken = { address: POOL, symbol: 'OTHER', decimals: 18 }
+const wrappedKat = {
+  address: '0x3ba1fbC4c3aEA775d335b31fb53778f46FD3a330',
+  symbol: 'wKAT',
+  decimals: 18,
+}
 const live: Opportunity = {
   identifier: STRATEGY,
   name: 'Live KAT',
@@ -138,28 +153,72 @@ describe('strategy APRs from Kong and Merkl', () => {
     ['pool', strategy],
   ] as const)('keeps direct rewards with a zero %s address', async (method, target) => {
     mockMappings(method)
-    const vault = await calculate([target], [live])
+    const vault = await calculate([target], { direct: [live], morpho: [live] })
     expect(vault.strategies[0].strategyRewardsAPR).toBe(0.015)
     expect(vault.strategies[0].underlyingContract).toBeNull()
   })
 
-  it.each([STORED_KAT, null])(
-    'preserves %s when the same active campaign reports KAT and a different token',
-    async (stored) => {
+  it('accepts wrapped KAT on its own at the mapped Morpho vault', async () => {
+    const reward = {
+      ...live,
+      identifier: POOL,
+      campaigns: [{ ...katCampaign, rewardToken: wrappedKat }],
+    }
+    const vault = await calculate([compounder], { morpho: [reward] })
+    expect(vault.strategies[0]).toMatchObject({
+      strategyRewardsAPR: 0.015,
+      rewardToken: wrappedKat,
+    })
+  })
+
+  it.each([
+    { token: otherToken, stored: STORED_KAT },
+    { token: otherToken, stored: null },
+    { token: wrappedKat, stored: STORED_KAT },
+    { token: wrappedKat, stored: null },
+  ])(
+    'preserves $stored when the same active campaign reports KAT and $token.symbol at the same APR',
+    async ({ token, stored }) => {
       const conflict = {
         ...live,
-        campaigns: [{ campaignId: 'KAT', rewardToken: otherToken }],
+        campaigns: [{ campaignId: 'KAT', rewardToken: token }],
       }
       const performance = { estimated: { components: { katRewardsAPR: stored } } }
       for (const matches of [[conflict, live], [live, conflict]]) {
         for (const target of [strategy, compounder]) {
-          const vault = await calculate([{ ...target, performance }], matches)
+          const vault = await calculate([{ ...target, performance }], {
+            direct: matches,
+            morpho: matches,
+          })
           expect(vault.strategies[0].strategyRewardsAPR).toBe(stored)
           expect(vault.strategies[0].rewardToken).toEqual(
             stored === null ? null : katCampaign.rewardToken,
           )
         }
       }
+    },
+  )
+
+  it.each([
+    { total: 1, stored: STORED_KAT, expected: STORED_KAT },
+    { total: 1, stored: null, expected: null },
+    { total: 0, stored: STORED_KAT, expected: 0 },
+  ])(
+    'handles an empty Morpho page reporting $total opportunities with stored KAT $stored',
+    async ({ total, stored, expected }) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const lender = {
+        ...strategy,
+        name: 'Morpho WBTC Lender Borrower',
+        performance: { estimated: { components: { katRewardsAPR: stored } } },
+      }
+      const vault = await calculate([lender], { morpho: { opportunities: [], total } })
+
+      expect(vault.strategies[0].strategyRewardsAPR).toBe(expected)
+      expect(vault.strategies[0].rewardToken).toEqual(
+        expected === STORED_KAT ? katCampaign.rewardToken : null,
+      )
     },
   )
 
@@ -172,12 +231,29 @@ describe('strategy APRs from Kong and Merkl', () => {
       ],
       aprRecord: { breakdowns: [{ identifier: 'kat', value: 0 }] },
     }
-    const vault = await calculate([strategy], [direct], [{ ...live, identifier: POOL }])
+    const vault = await calculate([strategy], {
+      direct: [direct],
+      pools: [{ ...live, identifier: POOL }],
+    })
     expect(vault.strategies[0]).toMatchObject({
       strategyRewardsAPR: 0,
       rewardToken: katCampaign.rewardToken,
     })
   })
+
+  it.each([undefined, '0', 'invalid'])(
+    'withholds vault APR for positive debt and total assets %s',
+    async (totalAssets) => {
+      const vault = await calculate([compounder], { totalAssets })
+      const result = vault.strategies[0]
+
+      expect(result.details?.totalDebt).toBe('1')
+      expect(result.netAPR).toBeCloseTo(MORPHO_APR, 6)
+      expect(result.morphoUnderlyingAPR?.estimatedAPY).toBeCloseTo(0.062561, 6)
+      expect(vault.apr?.forwardAPR?.netAPR).toBeNull()
+      expect(vault.apr?.forwardAPR?.morphoUnderlying).toBeUndefined()
+    },
+  )
 
   it.each([1e18, null])(
     'withholds vault APR for unknown debt %s',
@@ -235,7 +311,7 @@ describe('strategy APRs from Kong and Merkl', () => {
     'uses pool KAT when the direct campaign is %s',
     async (_, direct) => {
       const pool = { ...live, identifier: POOL }
-      const vault = await calculate([strategy], [direct], [pool])
+      const vault = await calculate([strategy], { direct: [direct], pools: [pool] })
       expect(vault.strategies[0].strategyRewardsAPR).toBe(0.015)
     },
   )
@@ -250,7 +326,7 @@ describe('strategy APRs from Kong and Merkl', () => {
         [kat, other],
         [other, kat],
       ]) {
-        const vault = await calculate([strategy], matches)
+        const vault = await calculate([strategy], { direct: matches })
         expect(vault.strategies[0].strategyRewardsAPR).toBe(expected)
       }
     },

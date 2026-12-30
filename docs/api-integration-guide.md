@@ -156,7 +156,9 @@ If `MERKL_BASE_URI` is overridden to a custom proxy, staging host, or local mock
 
 The Sushi, Morpho and ERC20 log processor requests select live opportunities.
 Each page must contain an array or an object with an `opportunities` array.
-A malformed page invalidates the whole request to that host, even on HTTP 200.
+When a response includes `total`, it must be a nonnegative integer and stay consistent across pages.
+The service expects full pages until it receives the remaining records. Without a reported total, a short page ends the lookup.
+A malformed or incomplete page invalidates all results from that host, even on HTTP 200. The next host starts at page zero.
 After retries, failed strategy lookups return `null`. A valid empty array means the lookup succeeded.
 
 ### 3) Blacklist filter

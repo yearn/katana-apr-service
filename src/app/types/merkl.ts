@@ -41,5 +41,5 @@ export interface MerklOpportunity {
 
 export interface MerklApiResponse {
   opportunities: MerklOpportunity[]
-  total: number
+  total?: number
 }

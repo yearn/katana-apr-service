@@ -1,5 +1,5 @@
 import { config } from '../../config'
-import type { MerklOpportunity } from '../../types'
+import type { MerklApiResponse, MerklOpportunity } from '../../types'
 import { isAddress } from 'viem'
 import { logVaultAprDebug } from '../aprCalcs/debugLogger'
 import { isExcludedCampaignId } from './merklBlacklist'
@@ -9,10 +9,6 @@ const MERKL_FALLBACK_URLS = [
   'https://api.merkl.fr',
   'https://api-merkl.angle.money',
 ] as const
-
-type MerklOpportunitiesResponse =
-  | MerklOpportunity[]
-  | { opportunities: MerklOpportunity[] }
 
 const extractAddressFromIdentifier = (
   identifier?: string
@@ -134,21 +130,23 @@ export class MerklApiService {
   }
 
   private normalizeOpportunities(
-    responseData: MerklOpportunitiesResponse,
-  ): MerklOpportunity[] {
-    const opportunities = Array.isArray(responseData)
-      ? responseData
-      : responseData?.opportunities
+    responseData: MerklOpportunity[] | MerklApiResponse,
+  ): MerklApiResponse {
+    const page = Array.isArray(responseData)
+      ? { opportunities: responseData }
+      : responseData
     // Throw inside the pagination loop so the next host retries from page 0.
     if (
-      !Array.isArray(opportunities) ||
-      opportunities.some((item) =>
+      !Array.isArray(page?.opportunities) ||
+      (page.total !== undefined &&
+        (!Number.isSafeInteger(page.total) || page.total < 0)) ||
+      page.opportunities.some((item) =>
         typeof item?.identifier !== 'string' || !item.identifier.trim()
       )
     ) {
       throw new Error('Invalid Merkl opportunities response')
     }
-    return opportunities
+    return page
   }
 
   private mergeOpportunities(
@@ -246,6 +244,7 @@ export class MerklApiService {
 
       try {
         const aggregatedOpportunities: MerklOpportunity[] = []
+        let expectedTotal: number | undefined
 
         for (let page = 0; ; page += 1) {
           const searchParams = new URLSearchParams(
@@ -268,11 +267,26 @@ export class MerklApiService {
             throw httpError
           }
 
-          const data = (await response.json()) as MerklOpportunitiesResponse
-          const pageOpportunities = this.normalizeOpportunities(data)
-          aggregatedOpportunities.push(...pageOpportunities)
+          const { opportunities, total } = this.normalizeOpportunities(
+            await response.json(),
+          )
+          expectedTotal ??= total
+          if (total !== undefined && total !== expectedTotal) {
+            throw new Error('Merkl opportunity total changed between pages')
+          }
 
-          if (pageOpportunities.length < MERKL_PAGE_SIZE) {
+          // A short page can only finish the lookup if it accounts for every remaining row.
+          if (expectedTotal !== undefined) {
+            const remaining = expectedTotal - aggregatedOpportunities.length
+            if (opportunities.length !== Math.min(MERKL_PAGE_SIZE, remaining)) {
+              throw new Error('Merkl page size does not match the reported total')
+            }
+          }
+          aggregatedOpportunities.push(...opportunities)
+          if (
+            opportunities.length < MERKL_PAGE_SIZE ||
+            aggregatedOpportunities.length === expectedTotal
+          ) {
             return aggregatedOpportunities
           }
         }
