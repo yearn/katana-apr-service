@@ -136,9 +136,19 @@ export class MerklApiService {
   private normalizeOpportunities(
     responseData: MerklOpportunitiesResponse,
   ): MerklOpportunity[] {
-    return Array.isArray(responseData)
+    const opportunities = Array.isArray(responseData)
       ? responseData
-      : responseData.opportunities || []
+      : responseData?.opportunities
+    // Throw inside the pagination loop so the next host retries from page 0.
+    if (
+      !Array.isArray(opportunities) ||
+      opportunities.some((item) =>
+        typeof item?.identifier !== 'string' || !item.identifier.trim()
+      )
+    ) {
+      throw new Error('Invalid Merkl opportunities response')
+    }
+    return opportunities
   }
 
   private mergeOpportunities(
@@ -285,6 +295,7 @@ export class MerklApiService {
     try {
       const params = {
         name: 'sushiswap',
+        status: 'LIVE',
         chainId: config.katanaChainId,
         campaigns: true,
       }
@@ -302,6 +313,7 @@ export class MerklApiService {
     try {
       const params = {
         name: 'morpho',
+        status: 'LIVE',
         chainId: config.katanaChainId,
         campaigns: true,
       }

@@ -173,6 +173,30 @@ describe('MerklApiService', () => {
     )
   })
 
+  it('retries a malformed success response on the next Merkl host', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    mocks.fetchGet
+      .mockImplementationOnce(() => makeOkResponse({ error: 'unavailable' }))
+      .mockImplementationOnce(() => makeOkResponse({ opportunities: [] }))
+
+    expect(await new MerklApiService().getMorphoOpportunities()).toEqual([])
+    expect(mocks.fetchGet).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
+  })
+
+  it('discards partial pages if a later page is invalid', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const service = new MerklApiService('https://merkl-proxy.internal')
+    mocks.fetchGet
+      .mockImplementationOnce(() =>
+        makeOkResponse(Array(100).fill({ identifier: 'pool', campaigns: [] })),
+      )
+      .mockImplementationOnce(() => makeOkResponse({ opportunities: null }))
+
+    expect(await service.getSushiOpportunities()).toBeNull()
+    error.mockRestore()
+  })
+
   it('fetches additional Merkl pages when the current page is full', async () => {
     const firstPage = Array.from({ length: 100 }, (_, index) => ({
       chainId: 747474,
@@ -496,6 +520,11 @@ describe('MerklApiService', () => {
 
     mocks.fetchGet.mockImplementationOnce(() => makeErrorResponse(502))
     expect(await service[method]()).toBeNull()
+
+    for (const invalid of [{ error: 'unavailable' }, { opportunities: {} }, [{}]]) {
+      mocks.fetchGet.mockImplementationOnce(() => makeOkResponse(invalid))
+      expect(await service[method]()).toBeNull()
+    }
 
     mocks.fetchGet.mockImplementationOnce(() => makeOkResponse([]))
     expect(await service[method]()).toEqual([])

@@ -136,18 +136,8 @@ export const dropZeroResults = (
   results.filter((result) => result.breakdown.apr > 0)
 
 /**
- * Calculates the APR breakdown for a given strategy and pool, based on available opportunities and campaigns.
- *
- * This function searches for the matching opportunity by pool address, then filters campaigns by the target reward token.
- * For each matching campaign, it finds the corresponding APR breakdown and constructs a result object.
- * If no opportunity or campaigns are found, returns a default result with zero APR.
- *
- * @param strategyAddress - The address of the strategy for which APR is being calculated.
- * @param poolAddress - The address of the pool associated with the strategy.
- * @param opportunities - An array of available opportunities, each containing campaigns and APR records.
- * @param poolType - The type of the pool (e.g., 'morpho').
- * @param targetRewardTokenAddress - The address of the reward token to filter campaigns by.
- * @returns An array of `RewardCalculatorResult` objects containing APR breakdowns for each matching campaign, or `null` if no pool address is provided.
+ * A missing campaign earns zero. A campaign with incomplete data returns
+ * null so the caller can retain Kong's last result for this strategy.
  */
 export const calculateStrategyAPR = (
   strategyAddress: string,
@@ -165,40 +155,42 @@ export const calculateStrategyAPR = (
     ? targetRewardTokenAddress
     : [targetRewardTokenAddress]
 
+  if (opportunity && !Array.isArray(opportunity.campaigns)) return null
   if (!opportunity?.campaigns?.length) {
     console.log(
       `🔍 No ${poolType} opportunity found for strategy ${shortenAddress(
         strategyAddress
       )}`
     )
-    return createZeroStrategyResult(strategyAddress, poolAddress || '', poolType)
+    return createZeroStrategyResult(strategyAddress, poolAddress, poolType)
   }
 
-  // Find all campaigns with the specified rewardToken address
-
-  const targetCampaigns = opportunity.campaigns.filter((campaign: Campaign) => {
-    return targetRewardTokenAddresses.some((address) =>
-      safeIsAddressEqual(campaign.rewardToken.address, address)
-    )
-  })
-
+  // A live opportunity can also contain next month's campaigns.
+  const now = Math.floor(Date.now() / 1000)
+  const breakdowns = opportunity.aprRecord?.breakdowns
   const strategyAprValues: Array<{ apr: number; campaign: Campaign }> = []
-  if (
-    targetCampaigns.length > 0 &&
-    opportunity.aprRecord &&
-    Array.isArray(opportunity.aprRecord.breakdowns)
-  ) {
-    for (const campaign of targetCampaigns) {
-      const campaignId = campaign.campaignId
-      const aprBreakdown = opportunity.aprRecord.breakdowns.find(
-        (b: { identifier?: string; value?: number }) =>
-          b.identifier &&
-          b.identifier.toLowerCase() === String(campaignId).toLowerCase()
-      )
-      if (aprBreakdown && typeof aprBreakdown.value === 'number') {
-        strategyAprValues.push({ apr: aprBreakdown.value, campaign })
-      }
+  for (const campaign of opportunity.campaigns) {
+    const { startTimestamp, endTimestamp, campaignId, rewardToken } = campaign
+    if (startTimestamp !== undefined && !Number.isFinite(startTimestamp)) return null
+    if (endTimestamp !== undefined && !Number.isFinite(endTimestamp)) return null
+    if (startTimestamp !== undefined && startTimestamp > now) continue
+    if (endTimestamp !== undefined && endTimestamp <= now) continue
+    if (!rewardToken?.address || !isAddress(rewardToken.address)) return null
+    const isTarget = targetRewardTokenAddresses.some((address) =>
+      safeIsAddressEqual(rewardToken.address, address)
+    )
+    if (!isTarget) continue
+
+    if (typeof campaignId !== 'string' || !campaignId || !Array.isArray(breakdowns)) {
+      return null
     }
+    const apr = breakdowns.find(
+      (entry) =>
+        typeof entry?.identifier === 'string' &&
+        entry.identifier.toLowerCase() === campaignId.toLowerCase()
+    )?.value
+    if (typeof apr !== 'number' || !Number.isFinite(apr) || apr < 0) return null
+    strategyAprValues.push({ apr, campaign })
   }
 
   // Return all APR breakdowns for each matching campaign

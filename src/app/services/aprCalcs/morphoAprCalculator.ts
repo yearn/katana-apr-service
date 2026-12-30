@@ -23,6 +23,18 @@ export class MorphoAprCalculator implements APRCalculator {
   ): Promise<Record<string, RewardCalculatorResult[]>> {
     const morphoOpportunities = await this.merklApi.getMorphoOpportunities()
 
+    if (morphoOpportunities === null) return {}
+
+    // Lender Borrowers use a Morpho market. Their rewards are keyed by
+    // strategy address and do not require a vault() lookup.
+    const directOnly = new Set(
+      vaults.flatMap((vault) =>
+        vault.strategies
+          .filter((strategy) => strategy.name?.includes('Lender Borrower'))
+          .map((strategy) => strategy.address.toLowerCase())
+      )
+    )
+
     const vaultStrategyPairs = _.chain(vaults)
       .map((vault) => ({
         vault,
@@ -31,50 +43,36 @@ export class MorphoAprCalculator implements APRCalculator {
       .filter(({ strategies }) => strategies.length > 0)
       .value()
 
-    const vaultToStrategies: Record<string, string[]> = _.chain(
-      vaultStrategyPairs
-    )
-      .map(({ vault, strategies }) => [vault.address.toLowerCase(), strategies])
-      .fromPairs()
-      .value()
+    const vaultStrategies = vaultStrategyPairs
+      .flatMap(({ strategies }) => strategies)
+      .filter((address) => !directOnly.has(address.toLowerCase()))
 
-    const allMorphoStrategies = _.flatten(Object.values(vaultToStrategies))
-
-    // Get vaults for all strategies and normalize
-    const strategyToVault = await this.contractReader
-      .getMorphoVaultsFromStrategies(allMorphoStrategies)
-      .then((v) =>
-        _.chain(v)
-          .toPairs()
-          .map(([k, v]) => [k.toLowerCase(), v])
-          .fromPairs()
-          .value()
-      )
-
-    // The contract reader returns an empty mapping when the RPC is down
-    const lookupFailed =
-      morphoOpportunities === null || _.isEmpty(strategyToVault)
+    const mappings = vaultStrategies.length
+      ? await this.contractReader.getMorphoVaultsFromStrategies(vaultStrategies)
+      : {}
+    const strategyToVault = _.mapKeys(mappings, (_, key) => key.toLowerCase())
 
     // Calculate APRs for each vault
     const resultEntries = _.chain(vaultStrategyPairs)
       .map(({ vault, strategies }) => {
-        const strategyResults = _.chain(strategies)
+        const vaultResults = _.chain(strategies)
           .flatMap((strategy) => {
-            const poolAddress = strategyToVault[strategy.toLowerCase()]
+            const address = strategy.toLowerCase()
+            const poolAddress = strategyToVault[address] ?? ''
             const result = calculateStrategyAPR(
               strategy,
               poolAddress,
-              morphoOpportunities ?? [],
+              morphoOpportunities,
               'morpho',
               [...KATANA_REWARD_TOKEN_ADDRESSES]
             )
 
-            return result || []
+            if (!result) return []
+            return poolAddress || directOnly.has(address)
+              ? result
+              : dropZeroResults(result)
           })
           .value()
-        const vaultResults = lookupFailed
-          ? dropZeroResults(strategyResults)
-          : strategyResults
 
         return vaultResults.length > 0 ? [vault.address, vaultResults] : null
       })

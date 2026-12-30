@@ -144,6 +144,21 @@ describe('SushiAprCalculator', () => {
     ])
   })
 
+  it('only clears the resolved strategy when a pool lookup fails', async () => {
+    const other = '0x00000000000000000000000000000000000000ff'
+    mocks.getActiveSushiStrategies.mockReturnValue([STRATEGY_ADDRESS, other])
+    mocks.getSushiPoolsFromStrategies.mockResolvedValue({
+      [STRATEGY_ADDRESS]: POOL_ADDRESS,
+    })
+    mocks.getSushiOpportunities.mockResolvedValue([])
+    mocks.getErc20LogProcessorOpportunities.mockResolvedValue([])
+
+    const results = await new SushiAprCalculator().calculateVaultAPRs([vault])
+    expect(results[VAULT_ADDRESS]).toMatchObject([
+      { strategyAddress: STRATEGY_ADDRESS, breakdown: { apr: 0 } },
+    ])
+  })
+
   const makeOpportunity = (identifier: string, value: number) => ({
     identifier,
     name: 'KAT campaign',

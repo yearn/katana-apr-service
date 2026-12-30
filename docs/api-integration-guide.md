@@ -154,7 +154,10 @@ When `MERKL_BASE_URI` is left at the default `https://api.merkl.xyz`, it falls b
 
 If `MERKL_BASE_URI` is overridden to a custom proxy, staging host, or local mock, the service stays on that host.
 
-On failure, the Sushi, Morpho and ERC20 log processor lookups return `null`; the other lookups return an empty result.
+The Sushi, Morpho and ERC20 log processor requests select live opportunities.
+Each page must contain an array or an object with an `opportunities` array.
+A malformed page invalidates the whole request to that host, even on HTTP 200.
+After retries, failed strategy lookups return `null`. A valid empty array means the lookup succeeded.
 
 ### 3) Blacklist filter
 
@@ -198,8 +201,11 @@ APR units:
 
 `DataCacheService.aggregateVaultResults()` sets:
 
-- `strategies[].strategyRewardsAPR` for active Morpho/Steer strategies as raw strategy APR in decimal form; `0` when there is no live campaign
-  - Kong's last `katRewardsAPR` is kept only when there is no live result, for example when a Merkl request fails or the RPC returns no pool/vault mapping
+- `strategies[].strategyRewardsAPR` for allocated Morpho and Steer strategies as raw strategy APR in decimal form
+  - Publish zero when the required lookups succeed and no active KAT campaign remains. Ignore campaigns before their start or at or after their end. A numeric zero in a live breakdown is valid.
+  - Keep Kong's last `katRewardsAPR` (or `null` if unavailable) when a live KAT campaign lacks a usable breakdown. Never sum an incomplete set of active KAT campaigns.
+  - Check mappings per strategy. Morpho compounders need a vault mapping. Morpho strategies named `Lender Borrower` use direct rewards and have no vault mapping requirement. Steer strategies need a pool mapping and both Merkl requests to confirm zero.
+  - A positive result from a successful source can still replace Kong's value if another source or mapping is unavailable.
 - `strategies[].netAPR` from a successful live Morpho replacement when available, otherwise from Kong's on-chain oracle APR (including `0`); Kong `latestReportApr` is historical and is never exposed as a current strategy APR
 - `strategies[].rewardToken` and `strategies[].underlyingContract` when the strategy pool/token could be resolved
 - `apr.extra.katanaRewardsAPR` (legacy alias)

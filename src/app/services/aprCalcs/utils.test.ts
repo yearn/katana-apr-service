@@ -286,6 +286,48 @@ describe('calculateYearnVaultRewardsAPR', () => {
 })
 
 describe('calculateStrategyAPR', () => {
+  const poolAddress = '0x00000000000000000000000000000000000000ee'
+  const calculate = (overrides: Partial<Opportunity>) =>
+    calculateStrategyAPR(
+      VAULT_ADDRESS,
+      poolAddress,
+      [makeOpportunity(overrides)],
+      'morpho',
+      WRAPPED_KAT_ADDRESS,
+    )
+
+  it.each([
+    ['missing campaigns', { campaigns: undefined }],
+    ['missing record', { aprRecord: undefined }],
+    ['empty record', { aprRecord: { breakdowns: [] } }],
+    ['unmatched ID', { aprRecord: { breakdowns: [{ identifier: 'other', value: 1 }] } }],
+    ['invalid APR', { aprRecord: { breakdowns: [{ identifier: 'campaign-1', value: NaN }] } }],
+    ['negative APR', { aprRecord: { breakdowns: [{ identifier: 'campaign-1', value: -1 }] } }],
+  ] satisfies [string, Partial<Opportunity>][])('keeps incomplete campaign data unknown for %s', (_, overrides) => {
+    expect(calculate(overrides)).toBeNull()
+  })
+
+  it('accepts an explicit zero breakdown for a live campaign', () => {
+    const result = calculate({
+      aprRecord: { breakdowns: [{ identifier: 'campaign-1', value: 0 }] },
+    })
+    expect(result).toMatchObject([{ breakdown: { apr: 0, token: { symbol: 'KAT' } } }])
+  })
+
+  it('requires breakdowns only for currently active KAT campaigns', () => {
+    const now = Math.floor(Date.now() / 1000)
+    const campaign = makeOpportunity().campaigns![0]
+    const ended = { ...campaign, campaignId: 'ended', endTimestamp: now }
+    const future = { ...campaign, campaignId: 'future', startTimestamp: now + 3600 }
+    const missing = { ...campaign, campaignId: 'missing' }
+
+    expect(calculate({ campaigns: [ended, future] }))
+      .toMatchObject([{ breakdown: { apr: 0 } }])
+    expect(calculate({ campaigns: [campaign, ended, future] }))
+      .toMatchObject([{ breakdown: { apr: 12.5 } }])
+    expect(calculate({ campaigns: [campaign, missing] })).toBeNull()
+  })
+
   it('returns strategy APR when the opportunity is keyed by strategy address', () => {
     const strategyAddress = '0x00000000000000000000000000000000000000dd'
     const results = calculateStrategyAPR(
