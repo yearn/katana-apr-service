@@ -199,6 +199,13 @@ APR units:
 
 ### 6) Final vault output shaping
 
+Strategy debt comes from Kong's `currentDebt`, falling back to `totalDebt` when absent.
+The API returns `details.totalDebt` as a decimal string in base units or `null` for missing or invalid debt.
+
+- Confirmed zero debt clears an existing KAT rate by setting `strategyRewardsAPR` to `0` and `rewardToken` to `null`. The webhook sends an explicit `katRewardsAPR` zero to Kong. If there was no stored rate, the field stays `null` and the webhook omits it. Quick APYs labels the row “Unallocated” and displays a dash in the KAT column.
+- Unknown debt preserves the stored KAT estimate, including `null` if unavailable. Neither a status label nor a rounded debt ratio proves zero debt.
+- Morpho compounders remain eligible for independent yield estimates regardless of allocation. The webhook still emits their available `netAPR` and `netAPY` values.
+
 `DataCacheService.aggregateVaultResults()` sets:
 
 - `strategies[].strategyRewardsAPR` for allocated Morpho and Steer strategies as raw strategy APR in decimal form

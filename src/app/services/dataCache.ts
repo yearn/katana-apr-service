@@ -191,6 +191,10 @@ export class DataCacheService {
       const strategyRewards = strategyAddress
         ? strategyRewardsByAddress[strategyAddress]
         : undefined
+      // An unallocated strategy skips Merkl. Clear its stored KAT rate
+      // without creating a new webhook component if it never had one.
+      const clearStoredKat =
+        strategy.details?.totalDebt === '0' && strategy.strategyRewardsAPR != null
       const morphoUnderlying = strategyAddress
         ? morphoUnderlyingByAddress[strategyAddress]
         : undefined
@@ -215,8 +219,6 @@ export class DataCacheService {
               },
             }
           : {}),
-        // Kong's value is this service's own last output, so a live result,
-        // including zero, always replaces it.
         ...(strategyRewards
           ? {
               strategyRewardsAPR: strategyRewards.rawApr,
@@ -229,8 +231,8 @@ export class DataCacheService {
                 null,
             }
           : {
-              strategyRewardsAPR: strategy.strategyRewardsAPR ?? null,
-              rewardToken: strategy.rewardToken ?? null,
+              strategyRewardsAPR: clearStoredKat ? 0 : strategy.strategyRewardsAPR ?? null,
+              rewardToken: clearStoredKat ? null : strategy.rewardToken ?? null,
               underlyingContract: strategy.underlyingContract ?? null,
             }),
       }
